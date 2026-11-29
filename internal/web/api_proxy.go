@@ -64,6 +64,7 @@ func isHTTPSURL(host string) bool {
 
 // handleAPIProxyRulesPost 添加或更新代理规则
 func (s *Server) handleAPIProxyRulesPost(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, false) { // 需要写权限
 		return
 	}
@@ -154,7 +155,7 @@ func (s *Server) handleAPIProxyRulesPost(w http.ResponseWriter, r *http.Request)
 
 	// 检查是否已存在该域名
 	existingIndex := -1
-	for i, rule := range s.config.Proxy.Rules {
+	for i, rule := range cfg.Proxy.Rules {
 		if rule.Domain == req.Domain {
 			existingIndex = i
 			break
@@ -203,14 +204,14 @@ func (s *Server) handleAPIProxyRulesPost(w http.ResponseWriter, r *http.Request)
 
 	if existingIndex >= 0 {
 		// 更新现有规则
-		s.config.Proxy.Rules[existingIndex] = newRule
+		cfg.Proxy.Rules[existingIndex] = newRule
 	} else {
 		// 添加新规则
-		s.config.Proxy.Rules = append(s.config.Proxy.Rules, newRule)
+		cfg.Proxy.Rules = append(cfg.Proxy.Rules, newRule)
 	}
 
 	// 保存配置
-	if err := s.config.Save(s.config.ConfigFile); err != nil {
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 		s.log.Errorf("Failed to save config: %v", err)
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]string{"error": "failed to save config: " + err.Error()})
@@ -239,6 +240,7 @@ func (s *Server) handleAPIProxyRulesPost(w http.ResponseWriter, r *http.Request)
 
 // handleAPIProxyRulesDelete 删除代理规则
 func (s *Server) handleAPIProxyRulesDelete(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, false) { // 需要写权限
 		return
 	}
@@ -255,14 +257,14 @@ func (s *Server) handleAPIProxyRulesDelete(w http.ResponseWriter, r *http.Reques
 
 	// 支持按域名或索引删除
 	if domain != "" {
-		for i, rule := range s.config.Proxy.Rules {
+		for i, rule := range cfg.Proxy.Rules {
 			if rule.Domain == domain {
 				targetIndex = i
 				break
 			}
 		}
 	} else if indexStr != "" {
-		if index, err := strconv.Atoi(indexStr); err == nil && index >= 0 && index < len(s.config.Proxy.Rules) {
+		if index, err := strconv.Atoi(indexStr); err == nil && index >= 0 && index < len(cfg.Proxy.Rules) {
 			targetIndex = index
 		}
 	}
@@ -274,11 +276,11 @@ func (s *Server) handleAPIProxyRulesDelete(w http.ResponseWriter, r *http.Reques
 	}
 
 	// 删除规则
-	deletedRule := s.config.Proxy.Rules[targetIndex]
-	s.config.Proxy.Rules = append(s.config.Proxy.Rules[:targetIndex], s.config.Proxy.Rules[targetIndex+1:]...)
+	deletedRule := cfg.Proxy.Rules[targetIndex]
+	cfg.Proxy.Rules = append(cfg.Proxy.Rules[:targetIndex], cfg.Proxy.Rules[targetIndex+1:]...)
 
 	// 保存配置
-	if err := s.config.Save(s.config.ConfigFile); err != nil {
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 		s.log.Errorf("Failed to save config after deletion: %v", err)
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]string{"error": "failed to save config: " + err.Error()})
@@ -297,6 +299,7 @@ func (s *Server) handleAPIProxyRulesDelete(w http.ResponseWriter, r *http.Reques
 
 // handleAPIProxyRule 单个代理规则的CRUD操作
 func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, false) { // 需要写权限
 		return
 	}
@@ -314,7 +317,7 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 		withDetail := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("detail"))) == "1" ||
 			strings.TrimSpace(strings.ToLower(r.URL.Query().Get("detail"))) == "true"
 
-		for _, rule := range s.config.Proxy.Rules {
+		for _, rule := range cfg.Proxy.Rules {
 			if rule.Domain == domain {
 				resp := map[string]interface{}{
 					"success": true,
@@ -418,7 +421,7 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// 检查是否已存在
-		for _, rule := range s.config.Proxy.Rules {
+		for _, rule := range cfg.Proxy.Rules {
 			if rule.Domain == req.Domain {
 				http.Error(w, "rule already exists", http.StatusConflict)
 				return
@@ -463,10 +466,10 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 			UpstreamDebugHeaders: req.UpstreamDebugHeaders,
 		}
 
-		s.config.Proxy.Rules = append(s.config.Proxy.Rules, newRule)
+		cfg.Proxy.Rules = append(cfg.Proxy.Rules, newRule)
 
-		// 保存配置
-		if err := s.config.Save(s.config.ConfigFile); err != nil {
+		// 保存配置并热重载
+		if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 			s.log.Errorf("Failed to save config: %v", err)
 			http.Error(w, "failed to save config", http.StatusInternalServerError)
 			return
@@ -560,48 +563,48 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// 查找并更新规则
-		for i, rule := range s.config.Proxy.Rules {
+		for i, rule := range cfg.Proxy.Rules {
 			if rule.Domain == domain {
 				// 更新基本字段（始终更新）
-				s.config.Proxy.Rules[i].Enabled = req.Enabled
-				s.config.Proxy.Rules[i].SSLOnly = req.SSLOnly
+				cfg.Proxy.Rules[i].Enabled = req.Enabled
+				cfg.Proxy.Rules[i].SSLOnly = req.SSLOnly
 
 				// 更新统一后端配置（仅在提供时更新）
 				if len(req.Backends) > 0 {
-					s.config.Proxy.Rules[i].Backends = req.Backends
+					cfg.Proxy.Rules[i].Backends = req.Backends
 					// 为了向后兼容，同步到旧字段
-					s.config.Proxy.Rules[i].Target = req.Backends[0].Host
-					s.config.Proxy.Rules[i].Port = req.Backends[0].Port
+					cfg.Proxy.Rules[i].Target = req.Backends[0].Host
+					cfg.Proxy.Rules[i].Port = req.Backends[0].Port
 				}
 
 				// 类CDN设置（仅在提供时更新）
 				if req.CDNEnabled || req.CDNPreset != "" || req.CDNDefaultTTLSeconds > 0 {
-					s.config.Proxy.Rules[i].CDNEnabled = req.CDNEnabled
-					s.config.Proxy.Rules[i].CDNPreset = req.CDNPreset
-					s.config.Proxy.Rules[i].CDNDefaultTTLSeconds = req.CDNDefaultTTLSeconds
+					cfg.Proxy.Rules[i].CDNEnabled = req.CDNEnabled
+					cfg.Proxy.Rules[i].CDNPreset = req.CDNPreset
+					cfg.Proxy.Rules[i].CDNDefaultTTLSeconds = req.CDNDefaultTTLSeconds
 				}
 				// HTTP Host头部优化
-				s.config.Proxy.Rules[i].OptimizeHostHeader = req.OptimizeHostHeader
+				cfg.Proxy.Rules[i].OptimizeHostHeader = req.OptimizeHostHeader
 
 				// 访问控制字段（始终更新，包括禁用访问控制的情况）
 				// 检查是否从启用变为禁用，需要清理 session
-				wasAuthEnabled := s.config.Proxy.Rules[i].AuthEnabled
-				s.config.Proxy.Rules[i].AuthEnabled = req.AuthEnabled
+				wasAuthEnabled := cfg.Proxy.Rules[i].AuthEnabled
+				cfg.Proxy.Rules[i].AuthEnabled = req.AuthEnabled
 
 				if req.AuthEnabled {
 					// 启用访问控制时保存用户配置
-					s.config.Proxy.Rules[i].AuthUsers = req.AuthUsers
-					s.config.Proxy.Rules[i].AuthSessionTimeout = req.AuthSessionTimeout
+					cfg.Proxy.Rules[i].AuthUsers = req.AuthUsers
+					cfg.Proxy.Rules[i].AuthSessionTimeout = req.AuthSessionTimeout
 					if req.AuthCookieDomain != "" {
-						s.config.Proxy.Rules[i].AuthCookieDomain = req.AuthCookieDomain
+						cfg.Proxy.Rules[i].AuthCookieDomain = req.AuthCookieDomain
 					} else {
-						s.config.Proxy.Rules[i].AuthCookieDomain = domain
+						cfg.Proxy.Rules[i].AuthCookieDomain = domain
 					}
 				} else {
 					// 禁用访问控制时清空相关字段
-					s.config.Proxy.Rules[i].AuthUsers = nil
-					s.config.Proxy.Rules[i].AuthSessionTimeout = 0
-					s.config.Proxy.Rules[i].AuthCookieDomain = ""
+					cfg.Proxy.Rules[i].AuthUsers = nil
+					cfg.Proxy.Rules[i].AuthSessionTimeout = 0
+					cfg.Proxy.Rules[i].AuthCookieDomain = ""
 
 					// 如果之前是启用状态，清除该域名的所有会话
 					if wasAuthEnabled && s.proxyAuthManager != nil {
@@ -610,34 +613,34 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 				}
 
 				// 代理超时配置
-				s.config.Proxy.Rules[i].ConnectTimeoutSec = req.ConnectTimeoutSec
-				s.config.Proxy.Rules[i].KeepAliveTimeoutSec = req.KeepAliveTimeoutSec
-				s.config.Proxy.Rules[i].IdleTimeoutSec = req.IdleTimeoutSec
-				s.config.Proxy.Rules[i].TLSHandshakeTimeoutSec = req.TLSHandshakeTimeoutSec
-				s.config.Proxy.Rules[i].ExpectContinueTimeoutSec = req.ExpectContinueTimeoutSec
-				s.config.Proxy.Rules[i].HealthCheckTimeoutSec = req.HealthCheckTimeoutSec
-				s.config.Proxy.Rules[i].UpstreamRequestHeaders = req.UpstreamRequestHeaders
-				s.config.Proxy.Rules[i].ResponseHeaders = req.ResponseHeaders
+				cfg.Proxy.Rules[i].ConnectTimeoutSec = req.ConnectTimeoutSec
+				cfg.Proxy.Rules[i].KeepAliveTimeoutSec = req.KeepAliveTimeoutSec
+				cfg.Proxy.Rules[i].IdleTimeoutSec = req.IdleTimeoutSec
+				cfg.Proxy.Rules[i].TLSHandshakeTimeoutSec = req.TLSHandshakeTimeoutSec
+				cfg.Proxy.Rules[i].ExpectContinueTimeoutSec = req.ExpectContinueTimeoutSec
+				cfg.Proxy.Rules[i].HealthCheckTimeoutSec = req.HealthCheckTimeoutSec
+				cfg.Proxy.Rules[i].UpstreamRequestHeaders = req.UpstreamRequestHeaders
+				cfg.Proxy.Rules[i].ResponseHeaders = req.ResponseHeaders
 
 				// 访问日志覆盖
 				if req.AccessLogEnabled != nil {
-					s.config.Proxy.Rules[i].AccessLogEnabled = req.AccessLogEnabled
+					cfg.Proxy.Rules[i].AccessLogEnabled = req.AccessLogEnabled
 				}
-				s.config.Proxy.Rules[i].AccessLogPath = req.AccessLogPath
+				cfg.Proxy.Rules[i].AccessLogPath = req.AccessLogPath
 
 				// HTTP/2 覆盖
 				if req.HTTP2Enabled != nil {
-					s.config.Proxy.Rules[i].HTTP2Enabled = req.HTTP2Enabled
+					cfg.Proxy.Rules[i].HTTP2Enabled = req.HTTP2Enabled
 				}
 				// HTTP/3 覆盖
 				if req.HTTP3Enabled != nil {
-					s.config.Proxy.Rules[i].HTTP3Enabled = req.HTTP3Enabled
+					cfg.Proxy.Rules[i].HTTP3Enabled = req.HTTP3Enabled
 				}
 
-				s.config.Proxy.Rules[i].UpstreamDebugHeaders = req.UpstreamDebugHeaders
+				cfg.Proxy.Rules[i].UpstreamDebugHeaders = req.UpstreamDebugHeaders
 
-				// 保存配置
-				if err := s.config.Save(s.config.ConfigFile); err != nil {
+				// 保存配置并热重载
+				if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 					s.log.Errorf("Failed to save config: %v", err)
 					http.Error(w, "failed to save config", http.StatusInternalServerError)
 					return
@@ -651,7 +654,7 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				json.NewEncoder(w).Encode(map[string]interface{}{
 					"success": true,
-					"rule":    s.config.Proxy.Rules[i],
+					"rule":    cfg.Proxy.Rules[i],
 				})
 				return
 			}
@@ -666,13 +669,13 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		for i, rule := range s.config.Proxy.Rules {
+		for i, rule := range cfg.Proxy.Rules {
 			if rule.Domain == domain {
-				deletedRule := s.config.Proxy.Rules[i]
-				s.config.Proxy.Rules = append(s.config.Proxy.Rules[:i], s.config.Proxy.Rules[i+1:]...)
+				deletedRule := cfg.Proxy.Rules[i]
+				cfg.Proxy.Rules = append(cfg.Proxy.Rules[:i], cfg.Proxy.Rules[i+1:]...)
 
 				// 保存配置
-				if err := s.config.Save(s.config.ConfigFile); err != nil {
+				if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 					s.log.Errorf("Failed to save config: %v", err)
 					http.Error(w, "failed to save config", http.StatusInternalServerError)
 					return
@@ -701,6 +704,7 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 
 // handleAPIProxyRulesRename 重命名代理规则域名
 func (s *Server) handleAPIProxyRulesRename(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, false) {
 		return
 	}
@@ -734,7 +738,7 @@ func (s *Server) handleAPIProxyRulesRename(w http.ResponseWriter, r *http.Reques
 	}
 
 	// 检查新域名是否已存在
-	for _, rule := range s.config.Proxy.Rules {
+	for _, rule := range cfg.Proxy.Rules {
 		if rule.Domain == req.NewDomain {
 			w.WriteHeader(http.StatusConflict)
 			json.NewEncoder(w).Encode(map[string]string{"error": "new domain already exists"})
@@ -744,7 +748,7 @@ func (s *Server) handleAPIProxyRulesRename(w http.ResponseWriter, r *http.Reques
 
 	// 查找旧域名规则
 	targetIndex := -1
-	for i, rule := range s.config.Proxy.Rules {
+	for i, rule := range cfg.Proxy.Rules {
 		if rule.Domain == req.OldDomain {
 			targetIndex = i
 			break
@@ -758,9 +762,9 @@ func (s *Server) handleAPIProxyRulesRename(w http.ResponseWriter, r *http.Reques
 	}
 
 	// 更新域名
-	s.config.Proxy.Rules[targetIndex].Domain = req.NewDomain
+	cfg.Proxy.Rules[targetIndex].Domain = req.NewDomain
 
-	if err := s.config.Save(s.config.ConfigFile); err != nil {
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]string{"error": "failed to save config"})
 		return

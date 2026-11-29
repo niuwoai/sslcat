@@ -170,10 +170,10 @@ func (api *TemplateDeployAPI) DeployFromTemplate(w http.ResponseWriter, r *http.
 	// 在后台 goroutine 中执行部署（使用 Background context，避免 HTTP 请求超时）
 	go func() {
 		ctx := context.Background()
-		
+
 		logger.WriteLog("info", "deploy", "开始后台部署...")
 		result, err := orchestrator.DeployFromTemplate(ctx, tm, app, params, logger)
-		
+
 		if err != nil {
 			logger.WriteLog("error", "deploy", fmt.Sprintf("部署失败: %v", err))
 			app.Status = "failed"
@@ -185,7 +185,7 @@ func (api *TemplateDeployAPI) DeployFromTemplate(w http.ResponseWriter, r *http.
 		app.Status = "running"
 		app.Services = result.Services
 		app.ServiceCredentials = result.Credentials
-		
+
 		// 保存应用
 		if err := api.gitServer.SaveApps(); err != nil {
 			logger.WriteLog("warn", "deploy", fmt.Sprintf("保存应用失败: %v", err))
@@ -195,4 +195,3 @@ func (api *TemplateDeployAPI) DeployFromTemplate(w http.ResponseWriter, r *http.
 		logger.Close()
 	}()
 }
-

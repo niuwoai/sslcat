@@ -438,6 +438,7 @@ func (s *Server) handleAPIConfigVersionImport(w http.ResponseWriter, r *http.Req
 
 // handleAPIConfigVersionCompareCurrent 比较指定版本与当前配置的差异
 func (s *Server) handleAPIConfigVersionCompareCurrent(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -457,7 +458,7 @@ func (s *Server) handleAPIConfigVersionCompareCurrent(w http.ResponseWriter, r *
 	}
 
 	// 读取当前配置文件
-	currentConfig, err := config.Load(s.config.ConfigFile)
+	currentConfig, err := config.Load(cfg.ConfigFile)
 	if err != nil {
 		json.NewEncoder(w).Encode(map[string]string{"error": fmt.Sprintf("Failed to load current config: %v", err)})
 		return

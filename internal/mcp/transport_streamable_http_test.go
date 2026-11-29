@@ -38,7 +38,7 @@ func newTestHandler(t *testing.T) (http.Handler, string /*token*/) {
 	})
 
 	srv := NewServer(ServerInfo{Name: "ut", Version: "0.0.0"}, reg, nil)
-	auth := NewAuthenticator(cfg)
+	auth := NewAuthenticator(func() *config.MCPConfig { return cfg })
 	return NewStreamableHTTPHandler(srv, auth, HTTPHandlerOptions{}), plain
 }
 

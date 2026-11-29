@@ -53,7 +53,7 @@ func TestPHPAdminIniAPI(t *testing.T) {
 		if got := request(method, map[string]string{" Memory_Limit ": " 128M "}); got != http.StatusOK {
 			t.Fatalf("%s status=%d", method, got)
 		}
-		if len(cfg.PHPSites) != 1 || cfg.PHPSites[0].PHPAdminIni["memory_limit"] != "128M" {
+		if len(s.config.PHPSites) != 1 || s.config.PHPSites[0].PHPAdminIni["memory_limit"] != "128M" {
 			t.Fatalf("%s did not normalize site directives", method)
 		}
 		persisted, err := os.ReadFile(cfg.ConfigFile)
@@ -74,7 +74,7 @@ func TestPHPAdminIniAPI(t *testing.T) {
 			if got := request(method, invalid); got != http.StatusBadRequest {
 				t.Fatalf("%s accepted invalid directives: status=%d", method, got)
 			}
-			if cfg.PHPSites[0].PHPAdminIni["memory_limit"] != "128M" {
+			if s.config.PHPSites[0].PHPAdminIni["memory_limit"] != "128M" {
 				t.Fatal("rejected request changed in-memory site")
 			}
 			after, err := os.ReadFile(cfg.ConfigFile)

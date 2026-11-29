@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"github.com/xurenlu/sslcat/internal/config"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 // 安全设置
 
 func (s *Server) handleSecurity(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -28,9 +30,9 @@ func (s *Server) handleSecurity(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := map[string]interface{}{
-		"AdminPrefix":    s.config.AdminPrefix,
+		"AdminPrefix":    cfg.AdminPrefix,
 		"BlockedIPs":     blockedIPs,
-		"SecurityConfig": s.config.Security,
+		"SecurityConfig": cfg.Security,
 		"DDOSStats":      ddosStats,
 	}
 
@@ -50,6 +52,7 @@ func (s *Server) handleBlockedIPs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUnblock(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -62,11 +65,12 @@ func (s *Server) handleUnblock(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 重定向回安全设置页面
-	http.Redirect(w, r, s.config.AdminPrefix+"/security", http.StatusFound)
+	http.Redirect(w, r, cfg.AdminPrefix+"/security", http.StatusFound)
 }
 
 // handleSecuritySave 保存安全设置
 func (s *Server) handleSecuritySave(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -76,18 +80,20 @@ func (s *Server) handleSecuritySave(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 人机验证开关
-	s.config.Security.EnableCaptcha = r.FormValue("enable_captcha") == "on"
+	cfg.Security.EnableCaptcha = r.FormValue("enable_captcha") == "on"
 	if minMs := strings.TrimSpace(r.FormValue("min_form_ms")); minMs != "" {
 		if v, err := strconv.Atoi(minMs); err == nil && v >= 0 && v <= 10000 {
-			s.config.Security.MinFormMs = v
+			cfg.Security.MinFormMs = v
 		}
 	}
 
 	// DDoS 防护开关
-	s.config.Security.EnableDDOS = r.FormValue("enable_ddos") == "on"
+	cfg.Security.EnableDDOS = r.FormValue("enable_ddos") == "on"
 
 	// 保存配置
-	_ = s.config.Save(s.config.ConfigFile)
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
+		s.log.Errorf("\u4fdd\u5b58\u914d\u7f6e\u5931\u8d25: %v", err)
+	}
 
 	http.Redirect(w, r, s.config.AdminPrefix+"/security", http.StatusFound)
 }

@@ -10,6 +10,7 @@ import (
 
 // handleAPIStaticSites 获取静态站点列表
 func (s *Server) handleAPIStaticSites(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, true) {
 		return
 	}
@@ -18,7 +19,7 @@ func (s *Server) handleAPIStaticSites(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{
 			"success": true,
-			"sites":   newStaticSiteAPIResponses(s.config.StaticSites),
+			"sites":   newStaticSiteAPIResponses(cfg.StaticSites),
 		})
 		return
 	}
@@ -63,7 +64,7 @@ func (s *Server) handleAPIStaticSites(w http.ResponseWriter, r *http.Request) {
 
 		// 检查是否已存在
 		existingIndex := -1
-		for i, site := range s.config.StaticSites {
+		for i, site := range cfg.StaticSites {
 			if site.Domain == req.Domain {
 				existingIndex = i
 				break
@@ -71,7 +72,7 @@ func (s *Server) handleAPIStaticSites(w http.ResponseWriter, r *http.Request) {
 		}
 		var existingBasicAuth *config.StaticSiteBasicAuth
 		if existingIndex >= 0 {
-			existingBasicAuth = s.config.StaticSites[existingIndex].BasicAuth
+			existingBasicAuth = cfg.StaticSites[existingIndex].BasicAuth
 		}
 		basicAuth, err := buildStaticSiteBasicAuth(req.BasicAuth, existingBasicAuth)
 		if err != nil {
@@ -98,12 +99,12 @@ func (s *Server) handleAPIStaticSites(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if existingIndex >= 0 {
-			s.config.StaticSites[existingIndex] = newSite
+			cfg.StaticSites[existingIndex] = newSite
 		} else {
-			s.config.StaticSites = append(s.config.StaticSites, newSite)
+			cfg.StaticSites = append(cfg.StaticSites, newSite)
 		}
 
-		if err := s.config.Save(s.config.ConfigFile); err != nil {
+		if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(map[string]string{"error": "failed to save config"})
 			return
@@ -167,7 +168,7 @@ func (s *Server) handleAPIStaticSites(w http.ResponseWriter, r *http.Request) {
 
 		// 查找现有站点
 		existingIndex := -1
-		for i, site := range s.config.StaticSites {
+		for i, site := range cfg.StaticSites {
 			if site.Domain == req.Domain {
 				existingIndex = i
 				break
@@ -179,7 +180,7 @@ func (s *Server) handleAPIStaticSites(w http.ResponseWriter, r *http.Request) {
 			json.NewEncoder(w).Encode(map[string]string{"error": "site not found"})
 			return
 		}
-		basicAuth, err := buildStaticSiteBasicAuth(req.BasicAuth, s.config.StaticSites[existingIndex].BasicAuth)
+		basicAuth, err := buildStaticSiteBasicAuth(req.BasicAuth, cfg.StaticSites[existingIndex].BasicAuth)
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
@@ -187,7 +188,7 @@ func (s *Server) handleAPIStaticSites(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// 更新站点
-		s.config.StaticSites[existingIndex] = config.StaticSite{
+		cfg.StaticSites[existingIndex] = config.StaticSite{
 			Domain:           req.Domain,
 			Root:             req.Root,
 			Index:            req.Index,
@@ -204,7 +205,7 @@ func (s *Server) handleAPIStaticSites(w http.ResponseWriter, r *http.Request) {
 			BasicAuth:        basicAuth,
 		}
 
-		if err := s.config.Save(s.config.ConfigFile); err != nil {
+		if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(map[string]string{"error": "failed to save config"})
 			return
@@ -224,6 +225,7 @@ func (s *Server) handleAPIStaticSites(w http.ResponseWriter, r *http.Request) {
 
 // handleAPIPHPSites 获取PHP站点列表
 func (s *Server) handleAPIPHPSites(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, true) {
 		return
 	}
@@ -232,7 +234,7 @@ func (s *Server) handleAPIPHPSites(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{
 			"success": true,
-			"sites":   s.config.PHPSites,
+			"sites":   cfg.PHPSites,
 		})
 		return
 	}
@@ -288,7 +290,7 @@ func (s *Server) handleAPIPHPSites(w http.ResponseWriter, r *http.Request) {
 
 		// 检查是否已存在
 		existingIndex := -1
-		for i, site := range s.config.PHPSites {
+		for i, site := range cfg.PHPSites {
 			if site.Domain == req.Domain {
 				existingIndex = i
 				break
@@ -312,12 +314,12 @@ func (s *Server) handleAPIPHPSites(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if existingIndex >= 0 {
-			s.config.PHPSites[existingIndex] = newSite
+			cfg.PHPSites[existingIndex] = newSite
 		} else {
-			s.config.PHPSites = append(s.config.PHPSites, newSite)
+			cfg.PHPSites = append(cfg.PHPSites, newSite)
 		}
 
-		if err := s.config.Save(s.config.ConfigFile); err != nil {
+		if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(map[string]string{"error": "failed to save config"})
 			return
@@ -392,7 +394,7 @@ func (s *Server) handleAPIPHPSites(w http.ResponseWriter, r *http.Request) {
 
 		// 查找现有站点
 		existingIndex := -1
-		for i, site := range s.config.PHPSites {
+		for i, site := range cfg.PHPSites {
 			if site.Domain == req.Domain {
 				existingIndex = i
 				break
@@ -406,7 +408,7 @@ func (s *Server) handleAPIPHPSites(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// 更新站点
-		s.config.PHPSites[existingIndex] = config.PHPSite{
+		cfg.PHPSites[existingIndex] = config.PHPSite{
 			Domain:           req.Domain,
 			Root:             req.Root,
 			Index:            req.Index,
@@ -422,7 +424,7 @@ func (s *Server) handleAPIPHPSites(w http.ResponseWriter, r *http.Request) {
 			HTTP3Enabled:     req.HTTP3Enabled,
 		}
 
-		if err := s.config.Save(s.config.ConfigFile); err != nil {
+		if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(map[string]string{"error": "failed to save config"})
 			return
@@ -442,6 +444,7 @@ func (s *Server) handleAPIPHPSites(w http.ResponseWriter, r *http.Request) {
 
 // handleAPIStaticSitesDelete 删除静态站点
 func (s *Server) handleAPIStaticSitesDelete(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, false) { // 需要写权限
 		return
 	}
@@ -460,7 +463,7 @@ func (s *Server) handleAPIStaticSitesDelete(w http.ResponseWriter, r *http.Reque
 
 	// 查找并删除
 	targetIndex := -1
-	for i, site := range s.config.StaticSites {
+	for i, site := range cfg.StaticSites {
 		if site.Domain == domain {
 			targetIndex = i
 			break
@@ -473,10 +476,10 @@ func (s *Server) handleAPIStaticSitesDelete(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	deletedSite := s.config.StaticSites[targetIndex]
-	s.config.StaticSites = append(s.config.StaticSites[:targetIndex], s.config.StaticSites[targetIndex+1:]...)
+	deletedSite := cfg.StaticSites[targetIndex]
+	cfg.StaticSites = append(cfg.StaticSites[:targetIndex], cfg.StaticSites[targetIndex+1:]...)
 
-	if err := s.config.Save(s.config.ConfigFile); err != nil {
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]string{"error": "failed to save config"})
 		return
@@ -491,6 +494,7 @@ func (s *Server) handleAPIStaticSitesDelete(w http.ResponseWriter, r *http.Reque
 
 // handleAPIPHPSitesDelete 删除PHP站点
 func (s *Server) handleAPIPHPSitesDelete(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, false) { // 需要写权限
 		return
 	}
@@ -509,7 +513,7 @@ func (s *Server) handleAPIPHPSitesDelete(w http.ResponseWriter, r *http.Request)
 
 	// 查找并删除
 	targetIndex := -1
-	for i, site := range s.config.PHPSites {
+	for i, site := range cfg.PHPSites {
 		if site.Domain == domain {
 			targetIndex = i
 			break
@@ -522,10 +526,10 @@ func (s *Server) handleAPIPHPSitesDelete(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	deletedSite := s.config.PHPSites[targetIndex]
-	s.config.PHPSites = append(s.config.PHPSites[:targetIndex], s.config.PHPSites[targetIndex+1:]...)
+	deletedSite := cfg.PHPSites[targetIndex]
+	cfg.PHPSites = append(cfg.PHPSites[:targetIndex], cfg.PHPSites[targetIndex+1:]...)
 
-	if err := s.config.Save(s.config.ConfigFile); err != nil {
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]string{"error": "failed to save config"})
 		return
@@ -540,6 +544,7 @@ func (s *Server) handleAPIPHPSitesDelete(w http.ResponseWriter, r *http.Request)
 
 // handleAPIStaticSitesRename 重命名静态站点域名
 func (s *Server) handleAPIStaticSitesRename(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, false) {
 		return
 	}
@@ -573,7 +578,7 @@ func (s *Server) handleAPIStaticSitesRename(w http.ResponseWriter, r *http.Reque
 	}
 
 	// 检查新域名是否已存在
-	for _, site := range s.config.StaticSites {
+	for _, site := range cfg.StaticSites {
 		if site.Domain == req.NewDomain {
 			w.WriteHeader(http.StatusConflict)
 			json.NewEncoder(w).Encode(map[string]string{"error": "new domain already exists"})
@@ -583,7 +588,7 @@ func (s *Server) handleAPIStaticSitesRename(w http.ResponseWriter, r *http.Reque
 
 	// 查找旧域名站点
 	targetIndex := -1
-	for i, site := range s.config.StaticSites {
+	for i, site := range cfg.StaticSites {
 		if site.Domain == req.OldDomain {
 			targetIndex = i
 			break
@@ -597,9 +602,9 @@ func (s *Server) handleAPIStaticSitesRename(w http.ResponseWriter, r *http.Reque
 	}
 
 	// 更新域名
-	s.config.StaticSites[targetIndex].Domain = req.NewDomain
+	cfg.StaticSites[targetIndex].Domain = req.NewDomain
 
-	if err := s.config.Save(s.config.ConfigFile); err != nil {
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]string{"error": "failed to save config"})
 		return
@@ -616,6 +621,7 @@ func (s *Server) handleAPIStaticSitesRename(w http.ResponseWriter, r *http.Reque
 
 // handleAPIPHPSitesRename 重命名PHP站点域名
 func (s *Server) handleAPIPHPSitesRename(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, false) {
 		return
 	}
@@ -649,7 +655,7 @@ func (s *Server) handleAPIPHPSitesRename(w http.ResponseWriter, r *http.Request)
 	}
 
 	// 检查新域名是否已存在
-	for _, site := range s.config.PHPSites {
+	for _, site := range cfg.PHPSites {
 		if site.Domain == req.NewDomain {
 			w.WriteHeader(http.StatusConflict)
 			json.NewEncoder(w).Encode(map[string]string{"error": "new domain already exists"})
@@ -659,7 +665,7 @@ func (s *Server) handleAPIPHPSitesRename(w http.ResponseWriter, r *http.Request)
 
 	// 查找旧域名站点
 	targetIndex := -1
-	for i, site := range s.config.PHPSites {
+	for i, site := range cfg.PHPSites {
 		if site.Domain == req.OldDomain {
 			targetIndex = i
 			break
@@ -673,9 +679,9 @@ func (s *Server) handleAPIPHPSitesRename(w http.ResponseWriter, r *http.Request)
 	}
 
 	// 更新域名
-	s.config.PHPSites[targetIndex].Domain = req.NewDomain
+	cfg.PHPSites[targetIndex].Domain = req.NewDomain
 
-	if err := s.config.Save(s.config.ConfigFile); err != nil {
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]string{"error": "failed to save config"})
 		return

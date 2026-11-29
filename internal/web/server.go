@@ -44,6 +44,9 @@ import (
 
 // Server Web服务器
 type Server struct {
+	// configMu 保护 config 指针的读取与替换。配置内容在发布后视为不可变，
+	// 修改配置必须走 updateConfig，它在副本上编辑并整体替换指针。
+	configMu         sync.RWMutex
 	config           *config.Config
 	proxyManager     *proxy.Manager
 	securityManager  *security.Manager
@@ -654,209 +657,210 @@ func NewServer(cfg *config.Config, proxyMgr *proxy.Manager, secMgr *security.Man
 	return server
 }
 func (s *Server) setupRoutes() {
+	cfg := s.configSnapshot()
 	// 根路径重定向
 	s.mux.HandleFunc("/", s.handleRoot)
 
 	// 管理面板路由
-	s.mux.HandleFunc(s.config.AdminPrefix+"/", s.handleAdmin)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/login", s.handleLogin)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/logout", s.handleLogout)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/", s.handleAdmin)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/login", s.handleLogin)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/logout", s.handleLogout)
 	// 页面路由已迁移到前端SPA
-	// s.mux.HandleFunc(s.config.AdminPrefix+"/dashboard", s.handleDashboard) // 已迁移到前端SPA
-	// s.mux.HandleFunc(s.config.AdminPrefix+"/mobile", s.handleMobile) // 已迁移到前端SPA
-	// s.mux.HandleFunc(s.config.AdminPrefix+"/charts", s.handleCharts) // 已迁移到前端SPA
+	// s.mux.HandleFunc(cfg.AdminPrefix+"/dashboard", s.handleDashboard) // 已迁移到前端SPA
+	// s.mux.HandleFunc(cfg.AdminPrefix+"/mobile", s.handleMobile) // 已迁移到前端SPA
+	// s.mux.HandleFunc(cfg.AdminPrefix+"/charts", s.handleCharts) // 已迁移到前端SPA
 
 	// 代理管理路由 - 页面路由已迁移到前端SPA
-	// s.mux.HandleFunc(s.config.AdminPrefix+"/proxy", s.handleProxy) // 已迁移到前端SPA
+	// s.mux.HandleFunc(cfg.AdminPrefix+"/proxy", s.handleProxy) // 已迁移到前端SPA
 	// 注意：/proxy/add 和 /proxy/edit 现在由前端 SPA 处理，不再使用后端路由
-	// s.mux.HandleFunc(s.config.AdminPrefix+"/proxy/add", s.handleProxyAdd)
-	// s.mux.HandleFunc(s.config.AdminPrefix+"/proxy/edit", s.handleProxyEdit)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/proxy/delete", s.handleProxyDelete)
+	// s.mux.HandleFunc(cfg.AdminPrefix+"/proxy/add", s.handleProxyAdd)
+	// s.mux.HandleFunc(cfg.AdminPrefix+"/proxy/edit", s.handleProxyEdit)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/proxy/delete", s.handleProxyDelete)
 
 	// SSL管理路由 - 页面路由已迁移到前端SPA
-	// s.mux.HandleFunc(s.config.AdminPrefix+"/ssl", s.handleSSL) // 已迁移到前端SPA
-	s.mux.HandleFunc(s.config.AdminPrefix+"/ssl/generate", s.handleSSLGenerate)
+	// s.mux.HandleFunc(cfg.AdminPrefix+"/ssl", s.handleSSL) // 已迁移到前端SPA
+	s.mux.HandleFunc(cfg.AdminPrefix+"/ssl/generate", s.handleSSLGenerate)
 
 	// DNS管理路由 - 页面路由已迁移到前端SPA
-	// s.mux.HandleFunc(s.config.AdminPrefix+"/dns", s.handleDNS) // 已迁移到前端SPA
-	s.mux.HandleFunc(s.config.AdminPrefix+"/dns/add", s.handleDNSAdd)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/dns/edit", s.handleDNSEdit)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/dns/delete", s.handleDNSDelete)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/dns/config", s.handleDNSConfig)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/ssl/upload", s.handleSSLUpload)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/ssl/download", s.handleSSLDownload)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/ssl/delete", s.handleSSLDelete)
+	// s.mux.HandleFunc(cfg.AdminPrefix+"/dns", s.handleDNS) // 已迁移到前端SPA
+	s.mux.HandleFunc(cfg.AdminPrefix+"/dns/add", s.handleDNSAdd)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/dns/edit", s.handleDNSEdit)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/dns/delete", s.handleDNSDelete)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/dns/config", s.handleDNSConfig)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/ssl/upload", s.handleSSLUpload)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/ssl/download", s.handleSSLDownload)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/ssl/delete", s.handleSSLDelete)
 	// 从 acme-cache 同步证书到 certs/keys
-	s.mux.HandleFunc(s.config.AdminPrefix+"/ssl/sync-acme", s.handleSSLSyncACME)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/ssl/sync-acme", s.handleSSLSyncACME)
 
 	// 安全设置路由 - 页面路由已迁移到前端SPA
-	// s.mux.HandleFunc(s.config.AdminPrefix+"/security", s.handleSecurity) // 已迁移到前端SPA
-	s.mux.HandleFunc(s.config.AdminPrefix+"/security/save", s.handleSecuritySave)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/security/blocked-ips", s.handleBlockedIPs)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/security/unblock", s.handleUnblock)
+	// s.mux.HandleFunc(cfg.AdminPrefix+"/security", s.handleSecurity) // 已迁移到前端SPA
+	s.mux.HandleFunc(cfg.AdminPrefix+"/security/save", s.handleSecuritySave)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/security/blocked-ips", s.handleBlockedIPs)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/security/unblock", s.handleUnblock)
 
 	// 系统设置路由 - 页面路由已迁移到前端SPA
-	// s.mux.HandleFunc(s.config.AdminPrefix+"/settings", s.handleSettings) // 已迁移到前端SPA
-	s.mux.HandleFunc(s.config.AdminPrefix+"/settings/save", s.handleSettingsSave)
-	// s.mux.HandleFunc(s.config.AdminPrefix+"/settings/first-setup", s.handleFirstTimeSetup) // GET 请求由前端 SPA 处理，POST 请求由下面的 API 路由处理
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/settings/first-setup", s.handleFirstTimeSetup) // POST 请求的 API 端点
-	s.mux.HandleFunc(s.config.AdminPrefix+"/settings/change-password", s.handleChangePassword)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/settings/totp", s.handleTOTPSetup)
+	// s.mux.HandleFunc(cfg.AdminPrefix+"/settings", s.handleSettings) // 已迁移到前端SPA
+	s.mux.HandleFunc(cfg.AdminPrefix+"/settings/save", s.handleSettingsSave)
+	// s.mux.HandleFunc(cfg.AdminPrefix+"/settings/first-setup", s.handleFirstTimeSetup) // GET 请求由前端 SPA 处理，POST 请求由下面的 API 路由处理
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/settings/first-setup", s.handleFirstTimeSetup) // POST 请求的 API 端点
+	s.mux.HandleFunc(cfg.AdminPrefix+"/settings/change-password", s.handleChangePassword)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/settings/totp", s.handleTOTPSetup)
 
 	// 用户管理路由 - 页面路由已迁移到前端SPA
-	// s.mux.HandleFunc(s.config.AdminPrefix+"/users", s.handleUsers) // 已迁移到前端SPA
-	s.mux.HandleFunc(s.config.AdminPrefix+"/users/add", s.handleUserAdd)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/users/edit", s.handleUserEdit)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/users/delete", s.handleUserDelete)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/users/logs", s.handleUserLogs)
+	// s.mux.HandleFunc(cfg.AdminPrefix+"/users", s.handleUsers) // 已迁移到前端SPA
+	s.mux.HandleFunc(cfg.AdminPrefix+"/users/add", s.handleUserAdd)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/users/edit", s.handleUserEdit)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/users/delete", s.handleUserDelete)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/users/logs", s.handleUserLogs)
 
 	// 通知管理路由 - 页面路由已迁移到前端SPA
-	// s.mux.HandleFunc(s.config.AdminPrefix+"/notifications", s.handleNotifications) // 已迁移到前端SPA
-	s.mux.HandleFunc(s.config.AdminPrefix+"/notifications/test", s.handleNotificationTest)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/notifications/stats", s.handleNotificationStats)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/notifications/history", s.handleNotificationHistory)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/notifications/test-channels", s.handleNotificationTestChannels)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/notifications/config", s.handleNotificationConfig)
+	// s.mux.HandleFunc(cfg.AdminPrefix+"/notifications", s.handleNotifications) // 已迁移到前端SPA
+	s.mux.HandleFunc(cfg.AdminPrefix+"/notifications/test", s.handleNotificationTest)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/notifications/stats", s.handleNotificationStats)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/notifications/history", s.handleNotificationHistory)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/notifications/test-channels", s.handleNotificationTestChannels)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/notifications/config", s.handleNotificationConfig)
 
 	// AI 安全分析路由 - 页面路由已迁移到前端SPA
-	// s.mux.HandleFunc(s.config.AdminPrefix+"/ai-security", s.handleAISecurityPage) // 已迁移到前端SPA
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/ai-security/config", s.handleAISecurityConfigAPI)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/ai-security/test", s.handleAISecurityTest)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/ai-security/analyze-now", s.handleAISecurityAnalyzeNow)
+	// s.mux.HandleFunc(cfg.AdminPrefix+"/ai-security", s.handleAISecurityPage) // 已迁移到前端SPA
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/ai-security/config", s.handleAISecurityConfigAPI)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/ai-security/test", s.handleAISecurityTest)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/ai-security/analyze-now", s.handleAISecurityAnalyzeNow)
 
 	// CDN 缓存设置已整合到代理配置中
 
 	// 静态站点管理 - 页面路由已迁移到前端SPA
-	// s.mux.HandleFunc(s.config.AdminPrefix+"/static-sites", s.handleStaticSites) // 已迁移到前端SPA
-	s.mux.HandleFunc(s.config.AdminPrefix+"/static-sites/add", s.handleStaticSitesAdd)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/static-sites/delete", s.handleStaticSitesDelete)
+	// s.mux.HandleFunc(cfg.AdminPrefix+"/static-sites", s.handleStaticSites) // 已迁移到前端SPA
+	s.mux.HandleFunc(cfg.AdminPrefix+"/static-sites/add", s.handleStaticSitesAdd)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/static-sites/delete", s.handleStaticSitesDelete)
 
 	// PHP 站点管理 - 页面路由已迁移到前端SPA
-	// s.mux.HandleFunc(s.config.AdminPrefix+"/php-sites", s.handlePHPSites) // 已迁移到前端SPA
-	s.mux.HandleFunc(s.config.AdminPrefix+"/php-sites/add", s.handlePHPSitesAdd)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/php-sites/delete", s.handlePHPSitesDelete)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/php-sites/security", s.handlePHPSecurity)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/php-sites/optimization", s.handlePHPOptimization)
+	// s.mux.HandleFunc(cfg.AdminPrefix+"/php-sites", s.handlePHPSites) // 已迁移到前端SPA
+	s.mux.HandleFunc(cfg.AdminPrefix+"/php-sites/add", s.handlePHPSitesAdd)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/php-sites/delete", s.handlePHPSitesDelete)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/php-sites/security", s.handlePHPSecurity)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/php-sites/optimization", s.handlePHPOptimization)
 
 	// 紧急修复（忘记密码）
-	s.mux.HandleFunc(s.config.AdminPrefix+"/help/recover", s.handleRecoverHelp)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/help/recover", s.handleRecoverHelp)
 
 	// 首次设置向导（已合并到 first-setup 中）
 
 	// 配置导出/导入/预览/应用
-	s.mux.HandleFunc(s.config.AdminPrefix+"/config/export", s.handleConfigExport)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/config/import", s.handleConfigImport)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/config/preview", s.handleConfigPreview)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/config/apply", s.handleConfigApply)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/config/export", s.handleConfigExport)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/config/import", s.handleConfigImport)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/config/preview", s.handleConfigPreview)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/config/apply", s.handleConfigApply)
 
 	// API路由
 	// 认证相关 API
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/auth/login", s.handleAPIAuthLogin)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/auth/totp-login", s.handleAPIAuthTOTPLogin) // 仅TOTP登录（忘记密码时使用）
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/auth/recover-password", s.handleAPIRecoverPassword)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/auth/logout", s.handleAPIAuthLogout)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/auth/me", s.handleAPIAuthMe)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/auth/change-password", s.handleAPIChangePassword)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/auth/login", s.handleAPIAuthLogin)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/auth/totp-login", s.handleAPIAuthTOTPLogin) // 仅TOTP登录（忘记密码时使用）
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/auth/recover-password", s.handleAPIRecoverPassword)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/auth/logout", s.handleAPIAuthLogout)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/auth/me", s.handleAPIAuthMe)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/auth/change-password", s.handleAPIChangePassword)
 
 	// TOTP 设置 API
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/totp/status", s.handleAPITOTPStatus)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/totp/generate", s.handleAPITOTPGenerate)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/totp/enable", s.handleAPITOTPEnable)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/totp/disable", s.handleAPITOTPDisable)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/totp/status", s.handleAPITOTPStatus)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/totp/generate", s.handleAPITOTPGenerate)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/totp/enable", s.handleAPITOTPEnable)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/totp/disable", s.handleAPITOTPDisable)
 
 	// WebAuthn API（如果已初始化）
 	if s.webauthnManager != nil {
-		s.mux.HandleFunc(s.config.AdminPrefix+"/api/webauthn/register/begin", s.handleAPIWebAuthnBeginRegistration)
-		s.mux.HandleFunc(s.config.AdminPrefix+"/api/webauthn/register/finish", s.handleAPIWebAuthnFinishRegistration)
-		s.mux.HandleFunc(s.config.AdminPrefix+"/api/webauthn/login/begin", s.handleAPIWebAuthnBeginLogin)
-		s.mux.HandleFunc(s.config.AdminPrefix+"/api/webauthn/login/finish", s.handleAPIWebAuthnFinishLogin)
-		s.mux.HandleFunc(s.config.AdminPrefix+"/api/webauthn/credentials", s.handleAPIWebAuthnListCredentials)
-		s.mux.HandleFunc(s.config.AdminPrefix+"/api/webauthn/credentials/delete", s.handleAPIWebAuthnDeleteCredential)
+		s.mux.HandleFunc(cfg.AdminPrefix+"/api/webauthn/register/begin", s.handleAPIWebAuthnBeginRegistration)
+		s.mux.HandleFunc(cfg.AdminPrefix+"/api/webauthn/register/finish", s.handleAPIWebAuthnFinishRegistration)
+		s.mux.HandleFunc(cfg.AdminPrefix+"/api/webauthn/login/begin", s.handleAPIWebAuthnBeginLogin)
+		s.mux.HandleFunc(cfg.AdminPrefix+"/api/webauthn/login/finish", s.handleAPIWebAuthnFinishLogin)
+		s.mux.HandleFunc(cfg.AdminPrefix+"/api/webauthn/credentials", s.handleAPIWebAuthnListCredentials)
+		s.mux.HandleFunc(cfg.AdminPrefix+"/api/webauthn/credentials/delete", s.handleAPIWebAuthnDeleteCredential)
 	}
 
 	// 用户管理 API
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/users", s.handleAPIUsers)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/users/", s.handleAPIUser)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/users", s.handleAPIUsers)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/users/", s.handleAPIUser)
 
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/stats", s.handleAPIStats)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/proxy-rules", s.handleAPIProxyRules)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/proxy/rules", s.handleAPIProxyRules) // 兼容前端请求路径
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/proxy/rule", s.handleAPIProxyRule)   // 单个代理规则操作
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/proxy-rules/manage", s.handleAPIProxyRulesPost)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/proxy-rules/delete", s.handleAPIProxyRulesDelete)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/proxy-rules/rename", s.handleAPIProxyRulesRename)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/ssl-certs", s.handleAPISSLCerts)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/ssl/generate", s.handleAPISSLGenerate)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/ssl/generate-stream", s.handleAPISSLGenerateStream)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/ssl/preflight", s.handleAPISSLPreflight)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/ssl/retry", s.handleAPISSLRetry)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/ssl/retry-stream", s.handleAPISSLRetryStream)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/ssl/retry-config", s.handleAPISSLRetryConfig)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/stats", s.handleAPIStats)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/proxy-rules", s.handleAPIProxyRules)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/proxy/rules", s.handleAPIProxyRules) // 兼容前端请求路径
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/proxy/rule", s.handleAPIProxyRule)   // 单个代理规则操作
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/proxy-rules/manage", s.handleAPIProxyRulesPost)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/proxy-rules/delete", s.handleAPIProxyRulesDelete)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/proxy-rules/rename", s.handleAPIProxyRulesRename)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/ssl-certs", s.handleAPISSLCerts)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/ssl/generate", s.handleAPISSLGenerate)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/ssl/generate-stream", s.handleAPISSLGenerateStream)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/ssl/preflight", s.handleAPISSLPreflight)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/ssl/retry", s.handleAPISSLRetry)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/ssl/retry-stream", s.handleAPISSLRetryStream)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/ssl/retry-config", s.handleAPISSLRetryConfig)
 
 	// DNS API路由
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/dns/providers", s.handleAPIDNSProviders)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/dns/provider", s.handleAPIDNSProvider) // 统一处理 POST 和 DELETE
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/dns/providers/manage", s.handleAPIDNSProvidersPost)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/dns/providers/delete", s.handleAPIDNSProvidersDelete)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/dns/validate", s.handleAPIDNSValidate)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/dns/test", s.handleAPIDNSTest)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/dns/test-config", s.handleAPIDNSTestConfig)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/dns/request-cert", s.handleAPIDNSRequestCert)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/dns/config", s.handleAPIDNSConfig)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/dns/refresh", s.handleAPIDNSRefresh)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/dns/provider/domains", s.handleAPIDNSProviderDomains)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/ssl/upload", s.handleAPISSLUpload)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/ssl/delete", s.handleAPISSLDelete)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/settings/public", s.handleAPISettingsPublic) // 公开端点，登录页面使用
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/settings", s.handleAPISettings)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/settings/update", s.handleAPISettingsUpdate)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/settings/basic", s.handleAPISettingsBasic)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/dns/providers", s.handleAPIDNSProviders)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/dns/provider", s.handleAPIDNSProvider) // 统一处理 POST 和 DELETE
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/dns/providers/manage", s.handleAPIDNSProvidersPost)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/dns/providers/delete", s.handleAPIDNSProvidersDelete)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/dns/validate", s.handleAPIDNSValidate)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/dns/test", s.handleAPIDNSTest)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/dns/test-config", s.handleAPIDNSTestConfig)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/dns/request-cert", s.handleAPIDNSRequestCert)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/dns/config", s.handleAPIDNSConfig)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/dns/refresh", s.handleAPIDNSRefresh)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/dns/provider/domains", s.handleAPIDNSProviderDomains)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/ssl/upload", s.handleAPISSLUpload)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/ssl/delete", s.handleAPISSLDelete)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/settings/public", s.handleAPISettingsPublic) // 公开端点，登录页面使用
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/settings", s.handleAPISettings)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/settings/update", s.handleAPISettingsUpdate)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/settings/basic", s.handleAPISettingsBasic)
 
 	// 监控 API
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/monitoring/config", s.handleAPIMonitoringConfig)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/monitoring/stats", s.handleAPIMonitoringStats)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/monitoring/metrics", s.handleAPIMonitoringMetrics)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/monitoring/watchdog/restart", s.handleAPIMonitoringWatchdogRestart)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/monitoring/baselines/reset", s.handleAPIMonitoringBaselinesReset)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/monitoring/config", s.handleAPIMonitoringConfig)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/monitoring/stats", s.handleAPIMonitoringStats)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/monitoring/metrics", s.handleAPIMonitoringMetrics)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/monitoring/watchdog/restart", s.handleAPIMonitoringWatchdogRestart)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/monitoring/baselines/reset", s.handleAPIMonitoringBaselinesReset)
 
 	// WAF API
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/waf/stats", s.handleAPIWAFStats)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/waf/rules", s.handleAPIWAFRules)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/waf/events", s.handleAPIWAFEvents)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/waf/config", s.handleAPIWAFConfig)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/waf/stats", s.handleAPIWAFStats)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/waf/rules", s.handleAPIWAFRules)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/waf/events", s.handleAPIWAFEvents)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/waf/config", s.handleAPIWAFConfig)
 
 	// WAF 多维度封禁 API
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/waf/blocked-list", s.handleAPIWAFBlockedList)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/waf/unblock", s.handleAPIWAFUnblock)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/waf/subnet-stats", s.handleAPIWAFSubnetStats)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/waf/tls-stats", s.handleAPIWAFTLSStats)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/waf/blocked-list", s.handleAPIWAFBlockedList)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/waf/unblock", s.handleAPIWAFUnblock)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/waf/subnet-stats", s.handleAPIWAFSubnetStats)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/waf/tls-stats", s.handleAPIWAFTLSStats)
 
 	// WAF 规则管理 API
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/waf/rule/create", s.handleAPIWAFCreateRule)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/waf/rule/update", s.handleAPIWAFUpdateRule)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/waf/rule/delete", s.handleAPIWAFDeleteRule)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/waf/rule/test", s.handleAPIWAFTestRule)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/waf/rules/export", s.handleAPIWAFExportRules)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/waf/rules/import", s.handleAPIWAFImportRules)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/waf/rule/create", s.handleAPIWAFCreateRule)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/waf/rule/update", s.handleAPIWAFUpdateRule)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/waf/rule/delete", s.handleAPIWAFDeleteRule)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/waf/rule/test", s.handleAPIWAFTestRule)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/waf/rules/export", s.handleAPIWAFExportRules)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/waf/rules/import", s.handleAPIWAFImportRules)
 
 	// 统一封禁管理 API
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/security/blocked-list", s.handleAPISecurityBlockedList)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/security/block", s.handleAPISecurityBlock)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/security/unblock", s.handleAPISecurityUnblock)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/security/blocked-list", s.handleAPISecurityBlockedList)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/security/block", s.handleAPISecurityBlock)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/security/unblock", s.handleAPISecurityUnblock)
 	// 白名单管理 API
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/security/whitelist", s.handleAPISecurityWhitelist)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/security/whitelist/delete", s.handleAPISecurityWhitelistDelete)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/security/whitelist", s.handleAPISecurityWhitelist)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/security/whitelist/delete", s.handleAPISecurityWhitelistDelete)
 
 	// DDoS 攻击统计和监控 API
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/security/ddos-stats", s.handleAPIDDoSStats)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/security/ddos-stats", s.handleAPIDDoSStats)
 	// 攻击详情查询 API（用于 AI 安全分析页面显示具体检测记录）
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/security/attack-details", s.handleAPIAttackDetails)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/security/attack-details", s.handleAPIAttackDetails)
 
 	// Bot API 前缀查询接口（在管理面板下）
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/config/bot-api-prefix", s.handleAPIConfigBotAPIPrefix)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/config/bot-api-prefix", s.handleAPIConfigBotAPIPrefix)
 
 	// 机器人检测 API（使用随机前缀，避免暴露管理面板路径）
-	botAPIPrefix := s.config.BotAPIPrefix
+	botAPIPrefix := cfg.BotAPIPrefix
 	if botAPIPrefix == "" {
 		botAPIPrefix = "/bot-api" // 兼容旧配置
 	}
@@ -872,167 +876,167 @@ func (s *Server) setupRoutes() {
 	// 记录机器人 API 前缀到日志（仅启动时记录一次）
 	s.log.Infof("Bot Detection API prefix: %s", botAPIPrefix)
 
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/static-sites", s.handleAPIStaticSites)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/static-sites/delete", s.handleAPIStaticSitesDelete)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/static-sites/rename", s.handleAPIStaticSitesRename)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/php-sites", s.handleAPIPHPSites)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/php-sites/delete", s.handleAPIPHPSitesDelete)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/php-sites/rename", s.handleAPIPHPSitesRename)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/static-sites", s.handleAPIStaticSites)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/static-sites/delete", s.handleAPIStaticSitesDelete)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/static-sites/rename", s.handleAPIStaticSitesRename)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/php-sites", s.handleAPIPHPSites)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/php-sites/delete", s.handleAPIPHPSitesDelete)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/php-sites/rename", s.handleAPIPHPSitesRename)
 	// PHP 安全功能 API
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/php-security/status", s.handleAPIPHPSecurityStatus)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/php-security/scan", s.handleAPIPHPSecurityScan)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/php-security/performance", s.handleAPIPHPSecurityPerformance)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/php-security/errors", s.handleAPIPHPSecurityErrors)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/php-security/config", s.handleAPIPHPSecurityConfig)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/php-security/status", s.handleAPIPHPSecurityStatus)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/php-security/scan", s.handleAPIPHPSecurityScan)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/php-security/performance", s.handleAPIPHPSecurityPerformance)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/php-security/errors", s.handleAPIPHPSecurityErrors)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/php-security/config", s.handleAPIPHPSecurityConfig)
 	// 高级安全功能 API
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/php-security/advanced-scan", s.handleAPIPHPAdvancedSecurityScan)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/php-security/auto-fix", s.handleAPIPHPSecurityAutoFix)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/php-security/recommendations", s.handleAPIPHPSecurityRecommendations)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/security-logs", s.handleAPISecurityLogs)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/audit", s.handleAPIAudit)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/tls-fingerprints", s.handleAPITLSFingerprints)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/security/attacks", s.handleAPISecurityAttacks)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/cloud-storage/detect", s.handleAPICloudStorageDetect)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/php-security/advanced-scan", s.handleAPIPHPAdvancedSecurityScan)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/php-security/auto-fix", s.handleAPIPHPSecurityAutoFix)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/php-security/recommendations", s.handleAPIPHPSecurityRecommendations)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/security-logs", s.handleAPISecurityLogs)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/audit", s.handleAPIAudit)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/tls-fingerprints", s.handleAPITLSFingerprints)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/security/attacks", s.handleAPISecurityAttacks)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/cloud-storage/detect", s.handleAPICloudStorageDetect)
 
 	// CDN缓存API
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/cdn/stats", s.handleAPICDNStats)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/cdn/objects", s.handleAPICDNObjects)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/cdn/purge", s.handleAPICDNPurge)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/cdn/rules", s.handleAPICDNRules)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/cdn/stats", s.handleAPICDNStats)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/cdn/objects", s.handleAPICDNObjects)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/cdn/purge", s.handleAPICDNPurge)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/cdn/rules", s.handleAPICDNRules)
 
 	// 内存缓存统计API（统一的缓存管理）
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/cache/stats", s.handleCacheStats)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/cache/clear", s.handleCacheClear)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/cache/stats", s.handleCacheStats)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/cache/clear", s.handleCacheClear)
 
 	// 统计API
 	if s.statisticsAPI != nil {
-		s.statisticsAPI.RegisterRoutes(s.mux, s.config.AdminPrefix+"/api")
+		s.statisticsAPI.RegisterRoutes(s.mux, cfg.AdminPrefix+"/api")
 	}
 
 	// API 性能监控 API
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/performance/apis", s.handleAPIPerformanceList)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/performance/domains", s.handleAPIPerformanceDomains)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/performance/detail", s.handleAPIPerformanceDetail)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/performance/summary", s.handleAPIPerformanceSummary)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/performance/config", s.handleAPIPerformanceConfig)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/performance/failed-samples", s.handleAPIPerformanceFailedSamples)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/performance/apis", s.handleAPIPerformanceList)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/performance/domains", s.handleAPIPerformanceDomains)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/performance/detail", s.handleAPIPerformanceDetail)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/performance/summary", s.handleAPIPerformanceSummary)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/performance/config", s.handleAPIPerformanceConfig)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/performance/failed-samples", s.handleAPIPerformanceFailedSamples)
 
 	// 攻击地图 API
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/attack-map/ws", s.handleAttackMapWebSocket)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/attack-map/recent", s.handleGetRecentAttacks)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/attack-map/stats", s.handleGetAttackStats)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/attack-map/config", s.handleAttackMapConfig)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/attack-map/ws", s.handleAttackMapWebSocket)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/attack-map/recent", s.handleGetRecentAttacks)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/attack-map/stats", s.handleGetAttackStats)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/attack-map/config", s.handleAttackMapConfig)
 
 	// 安全报告 API
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/security-reports/generate", s.handleSecurityReportGenerate)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/security-reports/list", s.handleSecurityReportList)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/security-reports/download/", s.handleSecurityReportDownload)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/security-reports/config", s.handleSecurityReportConfig)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/security-reports/generate", s.handleSecurityReportGenerate)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/security-reports/list", s.handleSecurityReportList)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/security-reports/download/", s.handleSecurityReportDownload)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/security-reports/config", s.handleSecurityReportConfig)
 
 	// Zero Trust Networking API (Phase 5)
 	// mTLS API
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/mtls/stats", s.handlemTLSStats)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/mtls/config", s.handlemTLSConfig)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/mtls/config/update", s.handlemTLSUpdateConfig)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/mtls/whitelist", s.handlemTLSWhitelist)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/mtls/whitelist/", s.handlemTLSWhitelistDelete)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/mtls/blacklist", s.handlemTLSBlacklist)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/mtls/certificates", s.handlemTLSListCertificates)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/mtls/revoke", s.handlemTLSRevokeCertificate)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/mtls/generate-client-cert", s.handlemTLSGenerateClientCert)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/mtls/verify-client-cert", s.handlemTLSVerifyClientCert)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/mtls/stats", s.handlemTLSStats)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/mtls/config", s.handlemTLSConfig)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/mtls/config/update", s.handlemTLSUpdateConfig)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/mtls/whitelist", s.handlemTLSWhitelist)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/mtls/whitelist/", s.handlemTLSWhitelistDelete)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/mtls/blacklist", s.handlemTLSBlacklist)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/mtls/certificates", s.handlemTLSListCertificates)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/mtls/revoke", s.handlemTLSRevokeCertificate)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/mtls/generate-client-cert", s.handlemTLSGenerateClientCert)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/mtls/verify-client-cert", s.handlemTLSVerifyClientCert)
 
 	// RBAC API
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/rbac/check", s.handleRBACCheckAccess)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/rbac/roles", s.handleRBACListRoles)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/rbac/roles/create", s.handleRBACCreateRole)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/rbac/roles/assign", s.handleRBACAssignRole)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/rbac/roles/revoke", s.handleRBACRevokeRole)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/rbac/policies", s.handleRBACListPolicies)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/rbac/policies/create", s.handleRBACCreatePolicy)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/rbac/policies/update", s.handleRBACUpdatePolicy)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/rbac/policies/delete", s.handleRBACDeletePolicy)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/rbac/audit", s.handleRBACAuditLog)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/rbac/user/roles", s.handleRBACGetUserRoles)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/rbac/user/permissions", s.handleRBACGetUserPermissions)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/rbac/export", s.handleRBACExport)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/rbac/import", s.handleRBACImport)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/rbac/check", s.handleRBACCheckAccess)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/rbac/roles", s.handleRBACListRoles)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/rbac/roles/create", s.handleRBACCreateRole)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/rbac/roles/assign", s.handleRBACAssignRole)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/rbac/roles/revoke", s.handleRBACRevokeRole)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/rbac/policies", s.handleRBACListPolicies)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/rbac/policies/create", s.handleRBACCreatePolicy)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/rbac/policies/update", s.handleRBACUpdatePolicy)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/rbac/policies/delete", s.handleRBACDeletePolicy)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/rbac/audit", s.handleRBACAuditLog)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/rbac/user/roles", s.handleRBACGetUserRoles)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/rbac/user/permissions", s.handleRBACGetUserPermissions)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/rbac/export", s.handleRBACExport)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/rbac/import", s.handleRBACImport)
 
 	// Service Mesh API (Phase 5)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/service-mesh/config", s.handleServiceMeshConfig)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/service-mesh/config/update", s.handleServiceMeshUpdateConfig)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/service-mesh/stats", s.handleServiceMeshStats)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/service-mesh/services", s.handleServiceMeshServices)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/service-mesh/circuit-breakers", s.handleServiceMeshCircuitBreakers)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/service-mesh/circuit-breakers/reset", s.handleServiceMeshResetBreaker)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/service-mesh/discover", s.handleServiceMeshDiscover)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/service-mesh/health-check", s.handleServiceMeshHealthCheck)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/service-mesh/test-connection", s.handleServiceMeshTestConnection)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/service-mesh/config", s.handleServiceMeshConfig)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/service-mesh/config/update", s.handleServiceMeshUpdateConfig)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/service-mesh/stats", s.handleServiceMeshStats)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/service-mesh/services", s.handleServiceMeshServices)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/service-mesh/circuit-breakers", s.handleServiceMeshCircuitBreakers)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/service-mesh/circuit-breakers/reset", s.handleServiceMeshResetBreaker)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/service-mesh/discover", s.handleServiceMeshDiscover)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/service-mesh/health-check", s.handleServiceMeshHealthCheck)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/service-mesh/test-connection", s.handleServiceMeshTestConnection)
 
 	// Edge Routing API (Phase 5)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/edge-routing/config", s.handleEdgeRoutingConfig)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/edge-routing/clusters", s.handleEdgeRoutingGetClusters)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/edge-routing/locations", s.handleEdgeRoutingGetLocations)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/edge-routing/metrics", s.handleEdgeRoutingGetMetrics)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/edge-routing/cluster/add", s.handleEdgeRoutingAddCluster)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/edge-routing/cluster/remove", s.handleEdgeRoutingRemoveCluster)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/edge-routing/location/add", s.handleEdgeRoutingAddLocation)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/edge-routing/location/remove", s.handleEdgeRoutingRemoveLocation)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/edge-routing/location/enable", s.handleEdgeRoutingEnableLocation)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/edge-routing/location/disable", s.handleEdgeRoutingDisableLocation)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/edge-routing/config/export", s.handleEdgeRoutingExportConfig)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/edge-routing/config/import", s.handleEdgeRoutingImportConfig)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/edge-routing/select-best", s.handleEdgeRoutingSelectBest)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/edge-routing/config", s.handleEdgeRoutingConfig)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/edge-routing/clusters", s.handleEdgeRoutingGetClusters)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/edge-routing/locations", s.handleEdgeRoutingGetLocations)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/edge-routing/metrics", s.handleEdgeRoutingGetMetrics)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/edge-routing/cluster/add", s.handleEdgeRoutingAddCluster)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/edge-routing/cluster/remove", s.handleEdgeRoutingRemoveCluster)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/edge-routing/location/add", s.handleEdgeRoutingAddLocation)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/edge-routing/location/remove", s.handleEdgeRoutingRemoveLocation)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/edge-routing/location/enable", s.handleEdgeRoutingEnableLocation)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/edge-routing/location/disable", s.handleEdgeRoutingDisableLocation)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/edge-routing/config/export", s.handleEdgeRoutingExportConfig)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/edge-routing/config/import", s.handleEdgeRoutingImportConfig)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/edge-routing/select-best", s.handleEdgeRoutingSelectBest)
 
 	// 慢请求API
 	slowRequestAPI := NewSlowRequestAPI(s.slowRequestManager, s)
-	slowRequestAPI.RegisterRoutes(s.mux, s.config.AdminPrefix+"/api")
+	slowRequestAPI.RegisterRoutes(s.mux, cfg.AdminPrefix+"/api")
 
 	// 报告生成API
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/report/generate", s.handleAPIReportGenerate)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/report/generate", s.handleAPIReportGenerate)
 
 	// Prometheus 指标
 	s.mux.Handle("/metrics", s.prometheusMetrics.Handler())
 
 	// 图片优化 API
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/image-optimization/config", s.handleAPIImageOptConfig)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/image-optimization/stats", s.handleAPIImageOptStats)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/image-optimization/cache/clear", s.handleAPIImageOptCacheClear)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/image-optimization/config", s.handleAPIImageOptConfig)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/image-optimization/stats", s.handleAPIImageOptStats)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/image-optimization/cache/clear", s.handleAPIImageOptCacheClear)
 
 	// 图形验证码
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/captcha/image", s.handleAPIImageCaptcha)
-	// s.mux.HandleFunc(s.config.AdminPrefix+"/api/captcha", s.handleAPICaptcha) // 关闭验证码API
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/captcha/image", s.handleAPIImageCaptcha)
+	// s.mux.HandleFunc(cfg.AdminPrefix+"/api/captcha", s.handleAPICaptcha) // 关闭验证码API
 
 	// Token 管理路由 - 页面路由已迁移到前端SPA
-	// s.mux.HandleFunc(s.config.AdminPrefix+"/tokens", s.handleTokensPage) // 已迁移到前端SPA
-	s.mux.HandleFunc(s.config.AdminPrefix+"/tokens/generate", s.handleTokenGeneratePage)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/tokens/delete", s.handleTokenDeleteAction)
+	// s.mux.HandleFunc(cfg.AdminPrefix+"/tokens", s.handleTokensPage) // 已迁移到前端SPA
+	s.mux.HandleFunc(cfg.AdminPrefix+"/tokens/generate", s.handleTokenGeneratePage)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/tokens/delete", s.handleTokenDeleteAction)
 
 	// 证书批量操作
-	s.mux.HandleFunc(s.config.AdminPrefix+"/ssl/download-all", s.handleSSLDownloadAll)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/ssl/upload-all", s.handleSSLBulkUpload)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/ssl/download-all", s.handleSSLDownloadAll)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/ssl/upload-all", s.handleSSLBulkUpload)
 
 	// Runners 管理页面路由 - 页面路由已迁移到前端SPA
-	// s.mux.HandleFunc(s.config.AdminPrefix+"/runners", s.handleRunners) // 已迁移到前端SPA
+	// s.mux.HandleFunc(cfg.AdminPrefix+"/runners", s.handleRunners) // 已迁移到前端SPA
 
 	// Git Deploy Server 管理页面路由 - 页面路由已迁移到前端SPA
-	// s.mux.HandleFunc(s.config.AdminPrefix+"/git-server", s.handleGitServer) // 已迁移到前端SPA
-	s.mux.HandleFunc(s.config.AdminPrefix+"/git-server/create-app", s.handleCreateApp)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/git-server/server-config", s.handleServerConfig)
+	// s.mux.HandleFunc(cfg.AdminPrefix+"/git-server", s.handleGitServer) // 已迁移到前端SPA
+	s.mux.HandleFunc(cfg.AdminPrefix+"/git-server/create-app", s.handleCreateApp)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/git-server/server-config", s.handleServerConfig)
 
 	// Favicon 处理（同时注册根路径和AdminPrefix路径）
 	s.mux.HandleFunc("/favicon.ico", s.handleFavicon)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/favicon.ico", s.handleFavicon)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/favicon.ico", s.handleFavicon)
 
 	// Runner API 路由
 	s.registerRunnerRoutes()
 
 	// 集群 API
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/cluster/settings", s.handleAPIClusterSettings)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/cluster/export-certs", s.handleAPIClusterExportCerts)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/cluster/sync-certs", s.handleAPIClusterSyncCerts)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/cluster/status", s.handleAPIClusterStatus)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/cluster/test-master", s.handleAPIClusterTestMaster)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/cluster/settings", s.handleAPIClusterSettings)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/cluster/export-certs", s.handleAPIClusterExportCerts)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/cluster/sync-certs", s.handleAPIClusterSyncCerts)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/cluster/status", s.handleAPIClusterStatus)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/cluster/test-master", s.handleAPIClusterTestMaster)
 
 	// MCP 服务（路由常驻挂载，运行时按 mcp.enabled 动态放行）
 	s.setupMCPRoutes()
@@ -1048,47 +1052,48 @@ func (s *Server) setupRoutes() {
 
 // registerRunnerRoutes 注册 Runner API 路由
 func (s *Server) registerRunnerRoutes() {
+	cfg := s.configSnapshot()
 	// 创建 API 处理器，传递 webServer 引用以支持 localhost 认证豁免
 	gitAPI := NewGitServerAPI(s.gitServer, s)
 	runtimeAPI := NewRuntimeDetectorAPI(s)
-	templateBase := s.config.AdminPrefix + "/api/git-server/templates"
+	templateBase := cfg.AdminPrefix + "/api/git-server/templates"
 	templateAPI := NewTemplateAPI(s.gitServer.GetTemplateManager(), templateBase)
 
 	// Git 服务器 API 路由
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/apps", gitAPI.HandleApps) // GET: 列表, POST: 创建
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/app", gitAPI.GetApp)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/app/create", gitAPI.CreateApp) // 保留兼容性
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/app/delete", gitAPI.DeleteApp)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/app/env", gitAPI.UpdateAppEnv)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/app/routing", gitAPI.UpdateAppRouting)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/app/redeploy", gitAPI.RedeployApp)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/app/reinstall-hooks", gitAPI.ReinstallHooks)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/apps/", gitAPI.HandleAppAction) // 支持 /apps/{name}/deploy 等
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/apps", gitAPI.HandleApps) // GET: 列表, POST: 创建
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/app", gitAPI.GetApp)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/app/create", gitAPI.CreateApp) // 保留兼容性
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/app/delete", gitAPI.DeleteApp)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/app/env", gitAPI.UpdateAppEnv)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/app/routing", gitAPI.UpdateAppRouting)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/app/redeploy", gitAPI.RedeployApp)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/app/reinstall-hooks", gitAPI.ReinstallHooks)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/apps/", gitAPI.HandleAppAction) // 支持 /apps/{name}/deploy 等
 
 	// 服务器配置 API 路由
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/config", gitAPI.HandleServerConfig)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/config/update", gitAPI.UpdateServerConfig)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/config", gitAPI.HandleServerConfig)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/config/update", gitAPI.UpdateServerConfig)
 
 	// SSH 密钥管理 API 路由
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/ssh-keys", gitAPI.HandleSSHKeys)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/ssh-key/add", gitAPI.AddSSHKey)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/ssh-key/remove", gitAPI.RemoveSSHKey)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/ssh-keys", gitAPI.HandleSSHKeys)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/ssh-key/add", gitAPI.AddSSHKey)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/ssh-key/remove", gitAPI.RemoveSSHKey)
 
 	// 推送历史和密钥绑定 API 路由
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/push-history", gitAPI.GetPushHistory)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/deploy/history", gitAPI.GetDeployHistory)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/app/bind-key", gitAPI.BindKeyToApp)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/app/unbind-key", gitAPI.UnbindKeyFromApp)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/push-history", gitAPI.GetPushHistory)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/deploy/history", gitAPI.GetDeployHistory)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/app/bind-key", gitAPI.BindKeyToApp)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/app/unbind-key", gitAPI.UnbindKeyFromApp)
 
 	// 日志查看 API 路由
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/logs", gitAPI.GetAppLogs)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/log-files", gitAPI.GetAppLogFiles)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/logs/stream", gitAPI.GetAppLogsStream)      // SSE
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/logs/stream-ws", gitAPI.GetAppLogsStreamWS) // WebSocket
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/logs/history", gitAPI.GetAppLogsHistory)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/logs", gitAPI.GetAppLogs)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/log-files", gitAPI.GetAppLogFiles)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/logs/stream", gitAPI.GetAppLogsStream)      // SSE
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/logs/stream-ws", gitAPI.GetAppLogsStreamWS) // WebSocket
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/logs/history", gitAPI.GetAppLogsHistory)
 
 	// SSH 服务管理 API 路由
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/restart-sshd", gitAPI.RestartSSHD)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/restart-sshd", gitAPI.RestartSSHD)
 
 	if templateAPI != nil {
 		s.mux.HandleFunc(templateBase, templateAPI.HandleTemplates)
@@ -1099,7 +1104,7 @@ func (s *Server) registerRunnerRoutes() {
 	// 模板部署 API 路由
 	if s.gitServer != nil && s.gitServer.GetDeployOrchestrator() != nil {
 		templateDeployAPI := NewTemplateDeployAPI(s.gitServer, s.log.Logger)
-		s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/templates/deploy", templateDeployAPI.DeployFromTemplate)
+		s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/templates/deploy", templateDeployAPI.DeployFromTemplate)
 		s.log.Info("模板部署 API 路由已注册")
 	} else {
 		s.log.Warn("GitServer 或 DeployOrchestrator 未启用，模板部署 API 路由未注册")
@@ -1108,45 +1113,46 @@ func (s *Server) registerRunnerRoutes() {
 	// 域名管理 API 路由
 	if s.gitServer != nil {
 		domainAPI := NewDomainAPI(s.gitServer, s.log.Logger)
-		s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/domains/add", domainAPI.AddDomain)
-		s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/domains/remove", domainAPI.RemoveDomain)
-		s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/domains", domainAPI.GetDomains)
-		s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/domains/verify-dns", domainAPI.VerifyDNS)
+		s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/domains/add", domainAPI.AddDomain)
+		s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/domains/remove", domainAPI.RemoveDomain)
+		s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/domains", domainAPI.GetDomains)
+		s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/domains/verify-dns", domainAPI.VerifyDNS)
 		s.log.Info("域名管理 API 路由已注册")
 	}
 
 	// 服务管理 API 路由
 	if s.gitServer != nil {
 		serviceAPI := NewServiceAPI(s.gitServer, s.log.Logger)
-		s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/services/status", serviceAPI.GetServiceStatus)
-		s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/services/restart", serviceAPI.RestartService)
-		s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/services/stop", serviceAPI.StopService)
+		s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/services/status", serviceAPI.GetServiceStatus)
+		s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/services/restart", serviceAPI.RestartService)
+		s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/services/stop", serviceAPI.StopService)
 		s.log.Info("服务管理 API 路由已注册")
 	}
 
 	// 凭证管理 API 路由
 	if s.gitServer != nil {
 		credentialAPI := NewCredentialAPI(s.gitServer, s.log.Logger)
-		s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/credentials", credentialAPI.GetCredentials)
-		s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/credentials/regenerate", credentialAPI.RegenerateCredential)
+		s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/credentials", credentialAPI.GetCredentials)
+		s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/credentials/regenerate", credentialAPI.RegenerateCredential)
 		s.log.Info("凭证管理 API 路由已注册")
 	}
 
 	// Docker Registry API 路由
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/docker/images", gitAPI.GetDockerImages)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/docker/config", gitAPI.GetDockerConfig)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/docker/config/update", gitAPI.UpdateDockerConfig)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/git-server/docker/test", gitAPI.TestDockerConnection)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/docker/images", gitAPI.GetDockerImages)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/docker/config", gitAPI.GetDockerConfig)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/docker/config/update", gitAPI.UpdateDockerConfig)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/git-server/docker/test", gitAPI.TestDockerConnection)
 
 	// 部署通知 API 路由（内部使用，由 Git hooks 调用）
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/internal/deploy-notification", gitAPI.HandleDeployNotification)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/internal/deploy-notification", gitAPI.HandleDeployNotification)
 
 	// 运行时检测 API 路由
-	s.mux.HandleFunc(s.config.AdminPrefix+"/api/runtime-detector/detect", runtimeAPI.DetectProject)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/runtime-detector/detect", runtimeAPI.DetectProject)
 }
 
 // ServeHTTP 实现http.Handler接口
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	// 记录请求开始时间（用于计算请求耗时）
 	startTime := time.Now()
 	w.Header().Set("X-App-Version", strings.TrimPrefix(s.version, "v"))
@@ -1157,7 +1163,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 注意：客户端只有在前端能直达本进程的 UDP 443 时才能建立 QUIC 连接；
 	// 若 SSLcat 前置有反向代理/负载均衡，需确保 UDP 443 已转发到本进程，否则会出现
 	// “Alt-Svc 有返回但 QUIC 连接无法建立”，详见 docs/*/features/http3-troubleshooting.md
-	if r.TLS != nil && s.config.Server.HTTP3Enabled {
+	if r.TLS != nil && cfg.Server.HTTP3Enabled {
 		// 检查站点级 HTTP/3 配置
 		host := r.Host
 		if idx := strings.Index(host, ":"); idx != -1 {
@@ -1222,7 +1228,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// 根据转发规则记录 Prometheus 指标（减少 CPU 占用）
 		if enableMetrics {
 			domain := r.Host
-			if !strings.HasPrefix(r.URL.Path, s.config.AdminPrefix) {
+			if !strings.HasPrefix(r.URL.Path, cfg.AdminPrefix) {
 				s.prometheusMetrics.RecordHTTPRequest(
 					domain,
 					r.Method,
@@ -1266,7 +1272,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// 记录 API 性能数据（仅针对 API 路径）
 		if s.apiPerformanceCollector != nil && s.apiPerformanceCollector.IsEnabled() {
 			// 只记录 /api/ 开头的请求
-			if strings.HasPrefix(r.URL.Path, s.config.AdminPrefix+"/api/") {
+			if strings.HasPrefix(r.URL.Path, cfg.AdminPrefix+"/api/") {
 				apiPath := statistics.BuildAPIPatternKey(r.Host, r.URL.Path)
 
 				// 获取响应 body 摘要（仅失败请求）
@@ -1289,7 +1295,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	// 只在调试模式下记录详细日志
-	if s.config.Server.Debug {
+	if cfg.Server.Debug {
 		s.log.Debugf("=== ServeHTTP: %s %s from %s ===", r.Method, r.URL.Path, s.getClientIP(r))
 	}
 	// 临时禁用 IP 重定向功能，允许通过 IP 地址访问管理面板
@@ -1306,7 +1312,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			isLocalhost := hostOnly == "127.0.0.1" || hostOnly == "::1" || hostOnly == "localhost"
 
 			// 仅当访问管理面板路径时才重定向（但排除 localhost）
-			if !isLocalhost && s.leRedirectHost != "" && strings.HasPrefix(r.URL.Path, s.config.AdminPrefix) {
+			if !isLocalhost && s.leRedirectHost != "" && strings.HasPrefix(r.URL.Path, cfg.AdminPrefix) {
 				target := "https://" + s.leRedirectHost + r.RequestURI
 				http.Redirect(wrappedWriter, r, target, http.StatusMovedPermanently)
 				return
@@ -1362,7 +1368,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// 已登录的管理员跳过 WAF 检查，避免误判（如前端代码中包含的 git push 等命令）
 		// 直接继续处理请求
 	} else {
-		wafEnabled := s.config.Security.EnableWAF
+		wafEnabled := cfg.Security.EnableWAF
 		// 检查是否有域名级别的 WAF 配置
 		if rule := s.proxyManager.FindRuleByDomain(r.Host); rule != nil && rule.WAFEnabled != nil {
 			wafEnabled = *rule.WAFEnabled
@@ -1439,7 +1445,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// DDoS 防护检测（开启时才生效，但跳过管理面板登录）
-	if s.config.Security.EnableDDOS && s.ddosProtector != nil && !strings.HasPrefix(r.URL.Path, s.config.AdminPrefix+"/login") {
+	if cfg.Security.EnableDDOS && s.ddosProtector != nil && !strings.HasPrefix(r.URL.Path, cfg.AdminPrefix+"/login") {
 		if blocked, reason := s.ddosProtector.CheckRequest(r); blocked {
 			s.log.Warnf("DDoS protection blocked request from %s: %s", s.getClientIP(r), reason)
 			http.Error(wrappedWriter, "Request blocked by DDoS protection", http.StatusTooManyRequests)
@@ -1448,7 +1454,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 机器人检测（跳过管理面板和验证接口）
-	if s.botDetector != nil && !strings.HasPrefix(r.URL.Path, s.config.AdminPrefix) && !strings.HasPrefix(r.URL.Path, "/bot-challenge") {
+	if s.botDetector != nil && !strings.HasPrefix(r.URL.Path, cfg.AdminPrefix) && !strings.HasPrefix(r.URL.Path, "/bot-challenge") {
 		// 获取域名对应的代理规则
 		host := r.Host
 		if idx := strings.Index(host, ":"); idx != -1 {

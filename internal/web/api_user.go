@@ -101,12 +101,13 @@ func (s *Server) handleAPIUsersCreate(w http.ResponseWriter, r *http.Request) {
 
 // handleAPIUser 单个用户操作
 func (s *Server) handleAPIUser(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
 
 	// 从URL路径中提取用户名
-	pathParts := strings.Split(strings.TrimPrefix(r.URL.Path, s.config.AdminPrefix+"/api/users/"), "/")
+	pathParts := strings.Split(strings.TrimPrefix(r.URL.Path, cfg.AdminPrefix+"/api/users/"), "/")
 	if len(pathParts) == 0 || pathParts[0] == "" {
 		http.Error(w, "用户名不能为空", http.StatusBadRequest)
 		return
@@ -233,6 +234,7 @@ func (s *Server) handleAPIUserDelete(w http.ResponseWriter, r *http.Request, use
 
 // handleAPIChangePassword 修改密码API
 func (s *Server) handleAPIChangePassword(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -273,7 +275,7 @@ func (s *Server) handleAPIChangePassword(w http.ResponseWriter, r *http.Request)
 		isValidPassword = true
 	} else {
 		// 2. 如果是超级管理员，尝试文件密码验证
-		if currentUser.Username == s.config.Admin.Username {
+		if currentUser.Username == cfg.Admin.Username {
 			isValidPassword = s.verifyAdminPassword(req.CurrentPassword)
 		}
 	}
@@ -284,7 +286,7 @@ func (s *Server) handleAPIChangePassword(w http.ResponseWriter, r *http.Request)
 	}
 
 	// 根据用户类型更新密码
-	if currentUser.Username == s.config.Admin.Username {
+	if currentUser.Username == cfg.Admin.Username {
 		// 超级管理员：更新文件中的密码
 		if err := s.updateAdminPassword(req.NewPassword); err != nil {
 			s.log.Errorf("更新管理员密码失败: %v", err)
@@ -320,14 +322,5 @@ func (s *Server) handleAPIChangePassword(w http.ResponseWriter, r *http.Request)
 
 // updateAdminPassword 更新管理员密码（写入文件）
 func (s *Server) updateAdminPassword(newPassword string) error {
-	if err := s.writeAdminPassword(newPassword); err != nil {
-		return err
-	}
-
-	// 保存配置文件
-	if err := s.config.Save(s.config.ConfigFile); err != nil {
-		return fmt.Errorf("保存配置文件失败: %v", err)
-	}
-
-	return nil
+	return s.writeAdminPassword(newPassword)
 }

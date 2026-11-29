@@ -10,6 +10,7 @@ import (
 
 // handleDNS 显示DNS配置管理页面
 func (s *Server) handleDNS(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -19,10 +20,10 @@ func (s *Server) handleDNS(w http.ResponseWriter, r *http.Request) {
 	s.translator.SetLanguage(lang)
 
 	data := map[string]interface{}{
-		"AdminPrefix":      s.config.AdminPrefix,
-		"Providers":        s.config.SSL.DNSProviders,
-		"DefaultProvider":  s.config.SSL.DefaultDNSProvider,
-		"ChallengeMethods": s.config.SSL.ChallengeMethods,
+		"AdminPrefix":      cfg.AdminPrefix,
+		"Providers":        cfg.SSL.DNSProviders,
+		"DefaultProvider":  cfg.SSL.DefaultDNSProvider,
+		"ChallengeMethods": cfg.SSL.ChallengeMethods,
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -32,6 +33,7 @@ func (s *Server) handleDNS(w http.ResponseWriter, r *http.Request) {
 
 // handleDNSAdd 显示添加DNS服务商页面
 func (s *Server) handleDNSAdd(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -63,20 +65,22 @@ func (s *Server) handleDNSAdd(w http.ResponseWriter, r *http.Request) {
 				Endpoint:  endpoint,
 				Priority:  priority,
 			}
-			s.config.SSL.DNSProviders = append(s.config.SSL.DNSProviders, newProvider)
+			cfg.SSL.DNSProviders = append(cfg.SSL.DNSProviders, newProvider)
 
 			// 保存配置
-			s.config.Save(s.config.ConfigFile)
+			if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
+				s.log.Errorf("\u4fdd\u5b58\u914d\u7f6e\u5931\u8d25: %v", err)
+			}
 
 			// 重定向回DNS管理页面
-			http.Redirect(w, r, s.config.AdminPrefix+"/dns", http.StatusFound)
+			http.Redirect(w, r, cfg.AdminPrefix+"/dns", http.StatusFound)
 			return
 		}
 	}
 
 	// 显示添加表单
 	data := map[string]interface{}{
-		"AdminPrefix": s.config.AdminPrefix,
+		"AdminPrefix": cfg.AdminPrefix,
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -86,13 +90,14 @@ func (s *Server) handleDNSAdd(w http.ResponseWriter, r *http.Request) {
 
 // handleDNSEdit 显示编辑DNS服务商页面
 func (s *Server) handleDNSEdit(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
 
 	indexStr := r.URL.Query().Get("index")
 	index, err := strconv.Atoi(indexStr)
-	if err != nil || index < 0 || index >= len(s.config.SSL.DNSProviders) {
+	if err != nil || index < 0 || index >= len(cfg.SSL.DNSProviders) {
 		http.Error(w, "invalid provider index", http.StatusBadRequest)
 		return
 	}
@@ -114,28 +119,30 @@ func (s *Server) handleDNSEdit(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if name != "" && providerType != "" {
-			s.config.SSL.DNSProviders[index].Name = name
-			s.config.SSL.DNSProviders[index].Type = providerType
-			s.config.SSL.DNSProviders[index].Enabled = enabled
-			s.config.SSL.DNSProviders[index].APIKey = apiKey
-			s.config.SSL.DNSProviders[index].APISecret = apiSecret
-			s.config.SSL.DNSProviders[index].ZoneID = zoneID
-			s.config.SSL.DNSProviders[index].Endpoint = endpoint
-			s.config.SSL.DNSProviders[index].Priority = priority
+			cfg.SSL.DNSProviders[index].Name = name
+			cfg.SSL.DNSProviders[index].Type = providerType
+			cfg.SSL.DNSProviders[index].Enabled = enabled
+			cfg.SSL.DNSProviders[index].APIKey = apiKey
+			cfg.SSL.DNSProviders[index].APISecret = apiSecret
+			cfg.SSL.DNSProviders[index].ZoneID = zoneID
+			cfg.SSL.DNSProviders[index].Endpoint = endpoint
+			cfg.SSL.DNSProviders[index].Priority = priority
 
 			// 保存配置
-			s.config.Save(s.config.ConfigFile)
+			if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
+				s.log.Errorf("\u4fdd\u5b58\u914d\u7f6e\u5931\u8d25: %v", err)
+			}
 
 			// 重定向回DNS管理页面
-			http.Redirect(w, r, s.config.AdminPrefix+"/dns", http.StatusFound)
+			http.Redirect(w, r, cfg.AdminPrefix+"/dns", http.StatusFound)
 			return
 		}
 	}
 
 	// 显示编辑表单
-	provider := s.config.SSL.DNSProviders[index]
+	provider := cfg.SSL.DNSProviders[index]
 	data := map[string]interface{}{
-		"AdminPrefix": s.config.AdminPrefix,
+		"AdminPrefix": cfg.AdminPrefix,
 		"Provider":    provider,
 		"Index":       index,
 	}
@@ -147,35 +154,39 @@ func (s *Server) handleDNSEdit(w http.ResponseWriter, r *http.Request) {
 
 // handleDNSDelete 删除DNS服务商
 func (s *Server) handleDNSDelete(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
 
 	indexStr := r.URL.Query().Get("index")
 	index, err := strconv.Atoi(indexStr)
-	if err != nil || index < 0 || index >= len(s.config.SSL.DNSProviders) {
+	if err != nil || index < 0 || index >= len(cfg.SSL.DNSProviders) {
 		http.Error(w, "invalid provider index", http.StatusBadRequest)
 		return
 	}
 
 	// 删除服务商
-	deletedProvider := s.config.SSL.DNSProviders[index]
-	s.config.SSL.DNSProviders = append(s.config.SSL.DNSProviders[:index], s.config.SSL.DNSProviders[index+1:]...)
+	deletedProvider := cfg.SSL.DNSProviders[index]
+	cfg.SSL.DNSProviders = append(cfg.SSL.DNSProviders[:index], cfg.SSL.DNSProviders[index+1:]...)
 
 	// 如果删除的是默认服务商，清空默认设置
-	if s.config.SSL.DefaultDNSProvider == deletedProvider.Name {
-		s.config.SSL.DefaultDNSProvider = ""
+	if cfg.SSL.DefaultDNSProvider == deletedProvider.Name {
+		cfg.SSL.DefaultDNSProvider = ""
 	}
 
 	// 保存配置
-	s.config.Save(s.config.ConfigFile)
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
+		s.log.Errorf("\u4fdd\u5b58\u914d\u7f6e\u5931\u8d25: %v", err)
+	}
 
 	// 重定向回DNS管理页面
-	http.Redirect(w, r, s.config.AdminPrefix+"/dns", http.StatusFound)
+	http.Redirect(w, r, cfg.AdminPrefix+"/dns", http.StatusFound)
 }
 
 // handleDNSConfig 显示DNS全局配置页面
 func (s *Server) handleDNSConfig(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -197,23 +208,25 @@ func (s *Server) handleDNSConfig(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		s.config.SSL.DefaultDNSProvider = defaultProvider
-		s.config.SSL.ChallengeMethods = validChallengeMethods
+		cfg.SSL.DefaultDNSProvider = defaultProvider
+		cfg.SSL.ChallengeMethods = validChallengeMethods
 
 		// 保存配置
-		s.config.Save(s.config.ConfigFile)
+		if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
+			s.log.Errorf("\u4fdd\u5b58\u914d\u7f6e\u5931\u8d25: %v", err)
+		}
 
 		// 重定向回DNS管理页面
-		http.Redirect(w, r, s.config.AdminPrefix+"/dns", http.StatusFound)
+		http.Redirect(w, r, cfg.AdminPrefix+"/dns", http.StatusFound)
 		return
 	}
 
 	// 显示配置表单
 	data := map[string]interface{}{
-		"AdminPrefix":      s.config.AdminPrefix,
-		"DefaultProvider":  s.config.SSL.DefaultDNSProvider,
-		"ChallengeMethods": s.config.SSL.ChallengeMethods,
-		"Providers":        s.config.SSL.DNSProviders,
+		"AdminPrefix":      cfg.AdminPrefix,
+		"DefaultProvider":  cfg.SSL.DefaultDNSProvider,
+		"ChallengeMethods": cfg.SSL.ChallengeMethods,
+		"Providers":        cfg.SSL.DNSProviders,
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

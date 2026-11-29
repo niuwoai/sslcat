@@ -81,9 +81,10 @@ func (s *Server) handleGetBotDetectionConfig(w http.ResponseWriter, r *http.Requ
 
 // handleUpdateBotDetectionConfig 更新机器人检测配置
 func (s *Server) handleUpdateBotDetectionConfig(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	var req struct {
-		Domain  string                      `json:"domain"`
-		Enabled bool                        `json:"enabled"`
+		Domain  string                     `json:"domain"`
+		Enabled bool                       `json:"enabled"`
 		Config  *config.BotDetectionConfig `json:"config"`
 	}
 
@@ -109,7 +110,7 @@ func (s *Server) handleUpdateBotDetectionConfig(w http.ResponseWriter, r *http.R
 	rule.BotDetectionConfig = req.Config
 
 	// 保存配置到文件
-	if err := s.config.Save(s.config.ConfigFile); err != nil {
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 		s.log.WithError(err).Error("Failed to save bot detection config")
 		writeErrorJSON(w, "Failed to save config", http.StatusInternalServerError)
 		return
@@ -257,4 +258,3 @@ func (s *Server) handleAPIBotDetectionLogs(w http.ResponseWriter, r *http.Reques
 		"limit":   limit,
 	})
 }
-

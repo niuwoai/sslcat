@@ -383,7 +383,7 @@ func (s *Server) handleRBACGetUserPermissions(w http.ResponseWriter, r *http.Req
 
 	// TODO: 从 RBAC manager 获取用户权限
 	s.sendJSON(w, map[string]interface{}{
-		"user_id":    userID,
+		"user_id":     userID,
 		"permissions": []string{},
 	})
 }

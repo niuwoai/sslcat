@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/xurenlu/sslcat/internal/config"
 )
 
 // HTML 生成函数
@@ -441,6 +443,7 @@ func (s *Server) generateSSLGenerateHTML(data map[string]interface{}) string {
 }
 
 func (s *Server) generateSecurityManagementHTML(data map[string]interface{}) string {
+	cfg := s.configSnapshot()
 	// DDoS 统计
 	ddosStats := data["DDOSStats"].(map[string]interface{})
 	ddosStatus := "关闭"
@@ -688,9 +691,9 @@ func (s *Server) generateSecurityManagementHTML(data map[string]interface{}) str
 </html>`,
 		s.generateSidebar(data["AdminPrefix"].(string), "security"),
 		data["AdminPrefix"].(string),
-		map[bool]string{true: "checked"}[s.config.Security.EnableCaptcha],
-		s.config.Security.MinFormMs,
-		map[bool]string{true: "checked"}[s.config.Security.EnableDDOS],
+		map[bool]string{true: "checked"}[cfg.Security.EnableCaptcha],
+		cfg.Security.MinFormMs,
+		map[bool]string{true: "checked"}[cfg.Security.EnableDDOS],
 		ddosStatus,
 		blockedClients,
 		totalAttacks,
@@ -974,6 +977,10 @@ func (s *Server) generateRunnersManagementHTML(data map[string]interface{}) stri
 }
 
 func (s *Server) generateSettingsHTML(data map[string]interface{}) string {
+	settingsCfg, _ := data["Config"].(*config.Config)
+	if settingsCfg == nil {
+		settingsCfg = s.configSnapshot()
+	}
 	title := s.translator.T("settings.title")
 	adminPrefixLabel := s.translator.T("settings.admin_prefix")
 	adminUserLabel := s.translator.T("settings.admin_username")
@@ -1080,18 +1087,18 @@ func (s *Server) generateSettingsHTML(data map[string]interface{}) string {
 		adminUserLabel,
 		s.getConfigAdminUsername(data),
 		adminPassLabel,
-		map[bool]string{true: "bg-success", false: "bg-secondary"}[s.config.Admin.EnableTOTP],
-		map[bool]string{true: "已启用", false: "未启用"}[s.config.Admin.EnableTOTP],
+		map[bool]string{true: "bg-success", false: "bg-secondary"}[settingsCfg.Admin.EnableTOTP],
+		map[bool]string{true: "已启用", false: "未启用"}[settingsCfg.Admin.EnableTOTP],
 		data["AdminPrefix"].(string),
-		map[bool]string{true: "管理TOTP", false: "设置TOTP"}[s.config.Admin.EnableTOTP],
+		map[bool]string{true: "管理TOTP", false: "设置TOTP"}[settingsCfg.Admin.EnableTOTP],
 		s.getConfigSSLEmail(data),
 		s.getConfigSSLDisableSelfSigned(data),
-		map[bool]string{true: "selected"}[s.config.Proxy.UnmatchedBehavior == "503"],
-		map[bool]string{true: "selected"}[s.config.Proxy.UnmatchedBehavior == "502"],
-		map[bool]string{true: "selected"}[s.config.Proxy.UnmatchedBehavior == "404"],
-		map[bool]string{true: "selected"}[s.config.Proxy.UnmatchedBehavior == "302"],
-		map[bool]string{true: "selected"}[s.config.Proxy.UnmatchedBehavior == "blank"],
-		s.config.Proxy.UnmatchedRedirectURL,
+		map[bool]string{true: "selected"}[settingsCfg.Proxy.UnmatchedBehavior == "503"],
+		map[bool]string{true: "selected"}[settingsCfg.Proxy.UnmatchedBehavior == "502"],
+		map[bool]string{true: "selected"}[settingsCfg.Proxy.UnmatchedBehavior == "404"],
+		map[bool]string{true: "selected"}[settingsCfg.Proxy.UnmatchedBehavior == "302"],
+		map[bool]string{true: "selected"}[settingsCfg.Proxy.UnmatchedBehavior == "blank"],
+		settingsCfg.Proxy.UnmatchedRedirectURL,
 		saveBtn,
 		data["AdminPrefix"].(string),
 		data["AdminPrefix"].(string), exportBtn,
@@ -1151,17 +1158,19 @@ func (s *Server) generateBlockedIPsTable(data map[string]interface{}) string {
 
 // 辅助函数来安全地获取配置值
 func (s *Server) getConfigAdminUsername(data map[string]interface{}) string {
+	cfg := s.configSnapshot()
 	if username, ok := data["AdminUsername"].(string); ok {
 		return username
 	}
-	return s.config.Admin.Username
+	return cfg.Admin.Username
 }
 
 func (s *Server) getConfigSSLEmail(data map[string]interface{}) string {
+	cfg := s.configSnapshot()
 	if email, ok := data["SSLEmail"].(string); ok {
 		return email
 	}
-	return s.config.SSL.Email
+	return cfg.SSL.Email
 }
 
 func (s *Server) getConfigSSLDisableSelfSigned(data map[string]interface{}) string {
@@ -1175,13 +1184,14 @@ func (s *Server) getConfigSSLDisableSelfSigned(data map[string]interface{}) stri
 
 // handleCreateApp 处理创建应用页面
 func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
 
 	data := map[string]interface{}{
-		"AdminPrefix":    s.config.AdminPrefix,
-		"GitEnabled":     s.config.Runners.Git.Enabled,
+		"AdminPrefix":    cfg.AdminPrefix,
+		"GitEnabled":     cfg.Runners.Git.Enabled,
 		"CreateAppTitle": s.translator.T("git_deploy_server.create_app_title"),
 		"ReturnText":     s.translator.T("git_deploy_server.return"),
 	}
@@ -1193,6 +1203,7 @@ func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 
 // handleServerConfig 处理服务器配置页面
 func (s *Server) handleServerConfig(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -1201,8 +1212,8 @@ func (s *Server) handleServerConfig(w http.ResponseWriter, r *http.Request) {
 	serverConfig := s.gitServer.GetServerConfig()
 
 	data := map[string]interface{}{
-		"AdminPrefix":       s.config.AdminPrefix,
-		"GitEnabled":        s.config.Runners.Git.Enabled,
+		"AdminPrefix":       cfg.AdminPrefix,
+		"GitEnabled":        cfg.Runners.Git.Enabled,
 		"ServerConfig":      serverConfig,
 		"DomainSuffix":      serverConfig.DomainSuffix,
 		"ServerConfigTitle": s.translator.T("git_deploy_server.server_config_title"),
@@ -1210,7 +1221,7 @@ func (s *Server) handleServerConfig(w http.ResponseWriter, r *http.Request) {
 		"PortRange":         serverConfig.PortRange,
 		"WelcomeMessage":    serverConfig.WelcomeMessage,
 		"AutoSSL":           serverConfig.AutoSSL,
-		"SSLEmail":          s.config.SSL.Email, // 使用系统配置中的SSL邮箱
+		"SSLEmail":          cfg.SSL.Email, // 使用系统配置中的SSL邮箱
 		"AutoDomain":        serverConfig.AutoDomain,
 		"DefaultStrategy":   serverConfig.DefaultStrategy,
 	}

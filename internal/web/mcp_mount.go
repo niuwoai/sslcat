@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/xurenlu/sslcat/internal/config"
 	"github.com/xurenlu/sslcat/internal/mcp"
 	mcpresources "github.com/xurenlu/sslcat/internal/mcp/resources"
 	mcptools "github.com/xurenlu/sslcat/internal/mcp/tools"
@@ -35,16 +36,18 @@ func (s *Server) setupMCPRoutes() {
 	// 2. 注册中心 + tool
 	registry := mcp.NewRegistry()
 	taskReg := mcp.NewTaskRegistry()
-	deps := &mcptools.Deps{
+	// 交给 MCP 的是深拷贝：写工具在副本上原地修改，读工具看到的是挂载当时的配置。
+	var deps *mcptools.Deps
+	deps = &mcptools.Deps{
 		Version:    s.version,
-		Config:     s.config,
+		Config:     s.configSnapshot(),
 		ConfigFile: s.config.ConfigFile,
 		SSL:        s.sslManager,
 		Proxy:      s.proxyManager,
 		Tasks:      taskReg,
-		// 写类 tool 需通过这里持久化（行为与 api_proxy.go 一致）
+		// 写类 tool 改完副本后从这里提交，走统一的保存与热重载，而不是直接写盘。
 		SaveConfig: func() error {
-			return s.config.Save(s.config.ConfigFile)
+			return s.commitEditedConfig(deps.Config)
 		},
 		// 新增/启用站点时异步预取证书（与 api_proxy.go 行为一致）
 		EnsureCert: func(domain string) {
@@ -83,7 +86,7 @@ func (s *Server) setupMCPRoutes() {
 	resourceReg := mcp.NewResourceRegistry()
 	if err := mcpresources.Register(resourceReg, &mcpresources.Deps{
 		Version:    s.version,
-		Config:     s.config,
+		Config:     s.configSnapshot(),
 		ConfigFile: s.config.ConfigFile,
 		SSL:        s.sslManager,
 		Proxy:      s.proxyManager,
@@ -103,7 +106,9 @@ func (s *Server) setupMCPRoutes() {
 	srv.Resources = resourceReg
 
 	// 4. 鉴权
-	auth := mcp.NewAuthenticator(&s.config.MCP)
+	auth := mcp.NewAuthenticator(func() *config.MCPConfig {
+		return &s.configSnapshot().MCP
+	})
 	if s.config.IsMCPEnabled() && len(s.config.MCP.Tokens) == 0 {
 		s.log.Warn("MCP enabled but no tokens configured; all requests will be rejected. " +
 			"Run: sslcat mcp token create --name <name> --scopes read,site:write,...")

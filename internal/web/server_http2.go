@@ -72,12 +72,13 @@ func (s *Server) IsHTTP2Enabled() bool {
 
 // GetHTTP2Status 获取 HTTP/2 状态信息
 func (s *Server) GetHTTP2Status() map[string]interface{} {
+	cfg := s.configSnapshot()
 	s.http2Mutex.RLock()
 	defer s.http2Mutex.RUnlock()
 
 	status := map[string]interface{}{
 		"enabled":        s.http2Enabled,
-		"config_enabled": s.config.Server.HTTP2Enabled,
+		"config_enabled": cfg.Server.HTTP2Enabled,
 	}
 
 	if !s.http2Enabled && !s.http2DisableUntil.IsZero() {

@@ -15,6 +15,7 @@ import (
 
 // handleAPIDNSProviders 获取DNS服务商列表
 func (s *Server) handleAPIDNSProviders(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, true) {
 		return
 	}
@@ -28,8 +29,8 @@ func (s *Server) handleAPIDNSProviders(w http.ResponseWriter, r *http.Request) {
 	availableProviders := []string{"cloudflare", "aliyun", "tencent", "godaddy", "namecheap", "aws", "custom"}
 
 	// 获取已配置的服务商
-	configuredProviders := make([]map[string]interface{}, 0, len(s.config.SSL.DNSProviders))
-	for _, provider := range s.config.SSL.DNSProviders {
+	configuredProviders := make([]map[string]interface{}, 0, len(cfg.SSL.DNSProviders))
+	for _, provider := range cfg.SSL.DNSProviders {
 		// 从缓存获取域名数量和状态
 		domainCount := 0
 		lastUpdate := ""
@@ -65,8 +66,8 @@ func (s *Server) handleAPIDNSProviders(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"available":  availableProviders,
 		"configured": configuredProviders,
-		"default":    s.config.SSL.DefaultDNSProvider,
-		"methods":    s.config.SSL.ChallengeMethods,
+		"default":    cfg.SSL.DefaultDNSProvider,
+		"methods":    cfg.SSL.ChallengeMethods,
 	})
 }
 
@@ -132,6 +133,7 @@ func (s *Server) handleAPIDNSProvider(w http.ResponseWriter, r *http.Request) {
 
 // handleAPIDNSProvidersPost 添加或更新DNS服务商
 func (s *Server) handleAPIDNSProvidersPost(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, false) {
 		return
 	}
@@ -181,7 +183,7 @@ func (s *Server) handleAPIDNSProvidersPost(w http.ResponseWriter, r *http.Reques
 
 	// 检查是否已存在
 	existingIndex := -1
-	for i, provider := range s.config.SSL.DNSProviders {
+	for i, provider := range cfg.SSL.DNSProviders {
 		if provider.Name == req.Name {
 			existingIndex = i
 			break
@@ -192,7 +194,7 @@ func (s *Server) handleAPIDNSProvidersPost(w http.ResponseWriter, r *http.Reques
 
 	if existingIndex >= 0 {
 		// 更新现有服务商
-		existingProvider := s.config.SSL.DNSProviders[existingIndex]
+		existingProvider := cfg.SSL.DNSProviders[existingIndex]
 		updatedProvider := config.DNSProvider{
 			Name:      req.Name,
 			Type:      req.Type,
@@ -219,7 +221,7 @@ func (s *Server) handleAPIDNSProvidersPost(w http.ResponseWriter, r *http.Reques
 			updatedProvider.Endpoint = existingProvider.Endpoint
 		}
 
-		s.config.SSL.DNSProviders[existingIndex] = updatedProvider
+		cfg.SSL.DNSProviders[existingIndex] = updatedProvider
 		finalProvider = updatedProvider
 	} else {
 		// 添加新服务商
@@ -233,12 +235,12 @@ func (s *Server) handleAPIDNSProvidersPost(w http.ResponseWriter, r *http.Reques
 			Endpoint:  req.Endpoint,
 			Priority:  req.Priority,
 		}
-		s.config.SSL.DNSProviders = append(s.config.SSL.DNSProviders, newProvider)
+		cfg.SSL.DNSProviders = append(cfg.SSL.DNSProviders, newProvider)
 		finalProvider = newProvider
 	}
 
 	// 保存配置
-	if err := s.config.Save(s.config.ConfigFile); err != nil {
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]string{"error": "failed to save config"})
 		return
@@ -269,6 +271,7 @@ func (s *Server) handleAPIDNSProvidersPost(w http.ResponseWriter, r *http.Reques
 
 // handleAPIDNSProvidersDelete 删除DNS服务商
 func (s *Server) handleAPIDNSProvidersDelete(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, false) {
 		return
 	}
@@ -285,14 +288,14 @@ func (s *Server) handleAPIDNSProvidersDelete(w http.ResponseWriter, r *http.Requ
 
 	// 支持按名称或索引删除
 	if name != "" {
-		for i, provider := range s.config.SSL.DNSProviders {
+		for i, provider := range cfg.SSL.DNSProviders {
 			if provider.Name == name {
 				targetIndex = i
 				break
 			}
 		}
 	} else if indexStr != "" {
-		if index, err := strconv.Atoi(indexStr); err == nil && index >= 0 && index < len(s.config.SSL.DNSProviders) {
+		if index, err := strconv.Atoi(indexStr); err == nil && index >= 0 && index < len(cfg.SSL.DNSProviders) {
 			targetIndex = index
 		}
 	}
@@ -304,19 +307,19 @@ func (s *Server) handleAPIDNSProvidersDelete(w http.ResponseWriter, r *http.Requ
 	}
 
 	// 删除服务商
-	deletedProvider := s.config.SSL.DNSProviders[targetIndex]
-	s.config.SSL.DNSProviders = append(s.config.SSL.DNSProviders[:targetIndex], s.config.SSL.DNSProviders[targetIndex+1:]...)
+	deletedProvider := cfg.SSL.DNSProviders[targetIndex]
+	cfg.SSL.DNSProviders = append(cfg.SSL.DNSProviders[:targetIndex], cfg.SSL.DNSProviders[targetIndex+1:]...)
 
 	// 如果删除的是默认服务商，清空默认设置
-	if s.config.SSL.DefaultDNSProvider == deletedProvider.Name {
-		s.config.SSL.DefaultDNSProvider = ""
+	if cfg.SSL.DefaultDNSProvider == deletedProvider.Name {
+		cfg.SSL.DefaultDNSProvider = ""
 	}
 
 	// 从SSL Manager中注销provider
 	s.unregisterDNSProvider(deletedProvider.Name)
 
 	// 保存配置
-	if err := s.config.Save(s.config.ConfigFile); err != nil {
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]string{"error": "failed to save config"})
 		return
@@ -423,6 +426,7 @@ func (s *Server) handleAPIDNSRequestCert(w http.ResponseWriter, r *http.Request)
 
 // handleAPIDNSConfig 更新DNS配置
 func (s *Server) handleAPIDNSConfig(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, false) {
 		return
 	}
@@ -461,11 +465,11 @@ func (s *Server) handleAPIDNSConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 更新配置
-	s.config.SSL.DefaultDNSProvider = req.DefaultProvider
-	s.config.SSL.ChallengeMethods = req.ChallengeMethods
+	cfg.SSL.DefaultDNSProvider = req.DefaultProvider
+	cfg.SSL.ChallengeMethods = req.ChallengeMethods
 
 	// 保存配置
-	if err := s.config.Save(s.config.ConfigFile); err != nil {
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]string{"error": "failed to save config"})
 		return
@@ -734,6 +738,7 @@ func (s *Server) handleAPIDNSChallenge(w http.ResponseWriter, r *http.Request) {
 
 // handleAPIDNSRefresh 刷新DNS缓存
 func (s *Server) handleAPIDNSRefresh(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, true) {
 		return
 	}
@@ -745,7 +750,7 @@ func (s *Server) handleAPIDNSRefresh(w http.ResponseWriter, r *http.Request) {
 
 	// 获取所有启用的提供商名称
 	var enabledProviders []string
-	for _, provider := range s.config.SSL.DNSProviders {
+	for _, provider := range cfg.SSL.DNSProviders {
 		if provider.Enabled {
 			enabledProviders = append(enabledProviders, provider.Name)
 		}

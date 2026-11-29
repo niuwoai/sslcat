@@ -121,4 +121,3 @@ func (s *Server) handleAPIReportGenerate(w http.ResponseWriter, r *http.Request)
 func (s *Server) SetReportGenerator(generator *report.ReportGenerator) {
 	s.reportGenerator = generator
 }
-

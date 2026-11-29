@@ -18,7 +18,7 @@ func sanitizeHeaderMap(in map[string]string) map[string]string {
 	if len(in) == 0 {
 		return nil
 	}
-	
+
 	// 使用对象池获取临时 map 进行处理
 	tempMap := headerMapPool.Get().(map[string]string)
 	defer func() {
@@ -28,7 +28,7 @@ func sanitizeHeaderMap(in map[string]string) map[string]string {
 		}
 		headerMapPool.Put(tempMap)
 	}()
-	
+
 	// 在临时 map 中进行规范化处理
 	for key, value := range in {
 		trimmedKey := strings.TrimSpace(key)
@@ -41,11 +41,11 @@ func sanitizeHeaderMap(in map[string]string) map[string]string {
 		}
 		tempMap[trimmedKey] = trimmedValue
 	}
-	
+
 	if len(tempMap) == 0 {
 		return nil
 	}
-	
+
 	// 创建新的 map 返回给调用方（调用方会持有这个 map，所以不能直接返回对象池中的 map）
 	// 但我们可以根据 tempMap 的大小预分配容量，减少一次扩容
 	result := make(map[string]string, len(tempMap))

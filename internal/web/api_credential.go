@@ -32,7 +32,7 @@ type GetCredentialsRequest struct {
 // RegenerateCredentialRequest 重新生成凭证请求
 type RegenerateCredentialRequest struct {
 	AppName string `json:"app_name"`
-	Service string `json:"service"` // 服务名称
+	Service string `json:"service"`         // 服务名称
 	Field   string `json:"field,omitempty"` // 字段名（如 password, token），如果为空，重新生成所有字段
 }
 
@@ -63,7 +63,7 @@ func (api *CredentialAPI) GetCredentials(w http.ResponseWriter, r *http.Request)
 	if app.TemplateID != "" && len(app.ServiceCredentials) > 0 {
 		// ServiceCredentials 中存储的是完整凭证
 		credentials := app.ServiceCredentials
-		
+
 		// 如果需要脱敏，创建脱敏副本
 		if !showFull {
 			credentials = api.maskCredentials(credentials)
@@ -73,8 +73,8 @@ func (api *CredentialAPI) GetCredentials(w http.ResponseWriter, r *http.Request)
 			// 返回特定服务的凭证
 			if cred, ok := credentials[serviceName]; ok {
 				writeJSON(w, map[string]interface{}{
-					"success":   true,
-					"service":   serviceName,
+					"success":    true,
+					"service":    serviceName,
 					"credential": cred,
 				})
 				return
@@ -85,8 +85,8 @@ func (api *CredentialAPI) GetCredentials(w http.ResponseWriter, r *http.Request)
 
 		// 返回所有服务的凭证
 		writeJSON(w, map[string]interface{}{
-			"success":    true,
-			"app_name":  appName,
+			"success":     true,
+			"app_name":    appName,
 			"credentials": credentials,
 		})
 		return
@@ -215,9 +215,8 @@ func (api *CredentialAPI) RegenerateCredential(w http.ResponseWriter, r *http.Re
 	}
 
 	writeJSON(w, map[string]interface{}{
-		"success": true,
-		"message": "凭证重新生成成功",
+		"success":     true,
+		"message":     "凭证重新生成成功",
 		"credentials": app.ServiceCredentials,
 	})
 }
-

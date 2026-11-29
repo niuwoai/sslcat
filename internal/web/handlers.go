@@ -22,17 +22,19 @@ import (
 // 基础页面处理器
 
 func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
-	http.Redirect(w, r, s.config.AdminPrefix, http.StatusFound)
+	cfg := s.configSnapshot()
+	http.Redirect(w, r, cfg.AdminPrefix, http.StatusFound)
 }
 
 func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	// 检查是否已登录
 	if !s.checkAuth(w, r) {
 		return
 	}
 
 	// 重定向到仪表板
-	http.Redirect(w, r, s.config.AdminPrefix+"/dashboard", http.StatusFound)
+	http.Redirect(w, r, cfg.AdminPrefix+"/dashboard", http.StatusFound)
 }
 
 func (s *Server) recordFirstSetupMetric(status, reason string) {
@@ -79,6 +81,7 @@ func isValidFirstSetupDomain(domain string) bool {
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	// 直接返回 React SPA 登录页面（不检查认证）
 	// React SPA 使用 /api/auth/login API 端点进行登录
 	fsys, err := assets.GetFrontendFS()
@@ -108,10 +111,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// 动态重写资源路径，将相对路径替换为当前管理面板路径
 	htmlStr := string(htmlContent)
 	// 替换 /assets/ 为当前管理面板路径 + /assets/
-	htmlStr = strings.ReplaceAll(htmlStr, `src="/assets/`, `src="`+s.config.AdminPrefix+`/assets/`)
-	htmlStr = strings.ReplaceAll(htmlStr, `href="/assets/`, `href="`+s.config.AdminPrefix+`/assets/`)
+	htmlStr = strings.ReplaceAll(htmlStr, `src="/assets/`, `src="`+cfg.AdminPrefix+`/assets/`)
+	htmlStr = strings.ReplaceAll(htmlStr, `href="/assets/`, `href="`+cfg.AdminPrefix+`/assets/`)
 	// 替换 favicon 路径
-	htmlStr = strings.ReplaceAll(htmlStr, `href="/favicon.ico"`, `href="`+s.config.AdminPrefix+`/favicon.ico"`)
+	htmlStr = strings.ReplaceAll(htmlStr, `href="/favicon.ico"`, `href="`+cfg.AdminPrefix+`/favicon.ico"`)
 
 	// 设置内容类型
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -123,8 +126,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 // verifyAdminPassword 校验管理员密码；支持 bcrypt；若存储为明文且匹配，会自动迁移为 bcrypt
 func (s *Server) verifyAdminPassword(input string) bool {
-	passFile := s.config.Admin.PasswordFile
-	stored := strings.TrimSpace(s.config.Admin.Password)
+	cfg := s.configSnapshot()
+	passFile := cfg.Admin.PasswordFile
+	stored := strings.TrimSpace(cfg.Admin.Password)
 
 	s.log.Debugf("=== Password Verification Debug ===")
 	s.log.Debugf("Password file configured: %v", passFile != "")
@@ -183,6 +187,7 @@ func (s *Server) verifyAdminPassword(input string) bool {
 // handleMobile, handleCharts, handleDefault 已移除，使用 React SPA
 
 func (s *Server) processLogin(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	s.log.Infof("=== processLogin called ===")
 	username := r.FormValue("username")
 	password := r.FormValue("password")
@@ -194,7 +199,7 @@ func (s *Server) processLogin(w http.ResponseWriter, r *http.Request) {
 	var isSuperAdmin bool
 
 	// 1. 首先检查是否为超管用户名，如果是则优先使用超管认证
-	usernameMatch := username == s.config.Admin.Username
+	usernameMatch := username == cfg.Admin.Username
 	if usernameMatch {
 		// 超管用户名，优先使用超管认证
 		passwordMatch := s.verifyAdminPassword(password)
@@ -235,7 +240,7 @@ func (s *Server) processLogin(w http.ResponseWriter, r *http.Request) {
 		)
 		if err != nil {
 			s.log.Errorf("创建会话失败: %v", err)
-			http.Redirect(w, r, s.config.AdminPrefix+"/login?error=登录失败，请重试", http.StatusFound)
+			http.Redirect(w, r, cfg.AdminPrefix+"/login?error=登录失败，请重试", http.StatusFound)
 			return
 		}
 
@@ -257,12 +262,12 @@ func (s *Server) processLogin(w http.ResponseWriter, r *http.Request) {
 
 		// 超级管理员首次设置检查（已合并 wizard 功能）
 		if isSuperAdmin && s.needFirstTimeSetup() {
-			http.Redirect(w, r, s.config.AdminPrefix+"/settings/first-setup", http.StatusFound)
+			http.Redirect(w, r, cfg.AdminPrefix+"/settings/first-setup", http.StatusFound)
 			return
 		}
 
 		// 重定向到仪表板
-		http.Redirect(w, r, s.config.AdminPrefix+"/dashboard", http.StatusFound)
+		http.Redirect(w, r, cfg.AdminPrefix+"/dashboard", http.StatusFound)
 		return
 	}
 
@@ -272,11 +277,12 @@ func (s *Server) processLogin(w http.ResponseWriter, r *http.Request) {
 	s.audit("login_failed", clientIP)
 
 	// 重定向到登录页面（React SPA 会处理错误显示）
-	http.Redirect(w, r, s.config.AdminPrefix+"/login?error="+url.QueryEscape(s.translator.T("login.invalid")), http.StatusFound)
+	http.Redirect(w, r, cfg.AdminPrefix+"/login?error="+url.QueryEscape(s.translator.T("login.invalid")), http.StatusFound)
 }
 
 func (s *Server) getEffectiveAdminPassword() string {
-	passFile := s.config.Admin.PasswordFile
+	cfg := s.configSnapshot()
+	passFile := cfg.Admin.PasswordFile
 	if passFile != "" {
 		if b, err := os.ReadFile(passFile); err == nil {
 			trim := strings.TrimSpace(string(b))
@@ -285,7 +291,7 @@ func (s *Server) getEffectiveAdminPassword() string {
 			}
 		}
 	}
-	return s.config.Admin.Password
+	return cfg.Admin.Password
 }
 
 func (s *Server) needFirstTimeSetup() bool {
@@ -337,9 +343,10 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	lang := s.detectLanguage(r)
 	s.translator.SetLanguage(lang)
 
+	settingsCfg := s.configSnapshot()
 	data := map[string]interface{}{
-		"AdminPrefix": s.config.AdminPrefix,
-		"Config":      s.config,
+		"AdminPrefix": settingsCfg.AdminPrefix,
+		"Config":      settingsCfg,
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -348,21 +355,22 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
 
 	if r.Method == "POST" {
 		// 记录旧的前缀
-		oldPrefix := s.config.AdminPrefix
+		oldPrefix := cfg.AdminPrefix
 
 		// 更新配置
 		if newPrefix := r.FormValue("admin_prefix"); newPrefix != "" {
-			s.config.AdminPrefix = newPrefix
+			cfg.AdminPrefix = newPrefix
 		}
 
 		if newUsername := r.FormValue("admin_username"); newUsername != "" {
-			s.config.Admin.Username = newUsername
+			cfg.Admin.Username = newUsername
 		}
 
 		if newPassword := r.FormValue("admin_password"); newPassword != "" {
@@ -375,25 +383,25 @@ func (s *Server) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
 
 		// SSL 邮箱与禁用自签
 		if v := strings.TrimSpace(r.FormValue("ssl_email")); v != "" {
-			s.config.SSL.Email = v
+			cfg.SSL.Email = v
 			// 尝试启用 ACME
 			if err := s.sslManager.EnableACME(); err != nil {
 				s.log.Warnf("Failed to enable ACME: %v", err)
 			}
 		}
 		if v := r.FormValue("ssl_disable_self_signed"); v != "" {
-			s.config.SSL.DisableSelfSigned = (v == "on" || v == "true" || v == "1")
+			cfg.SSL.DisableSelfSigned = (v == "on" || v == "true" || v == "1")
 		}
 
 		// 代理未命中行为与重定向URL
 		if b := r.FormValue("proxy_unmatched_behavior"); b != "" {
-			s.config.Proxy.UnmatchedBehavior = b
+			cfg.Proxy.UnmatchedBehavior = b
 		}
 		if u := strings.TrimSpace(r.FormValue("proxy_unmatched_redirect_url")); u != "" {
-			s.config.Proxy.UnmatchedRedirectURL = u
+			cfg.Proxy.UnmatchedRedirectURL = u
 		}
 		// 如果选择302但未提供URL，返回错误
-		if s.config.Proxy.UnmatchedBehavior == "302" && strings.TrimSpace(s.config.Proxy.UnmatchedRedirectURL) == "" {
+		if cfg.Proxy.UnmatchedBehavior == "302" && strings.TrimSpace(cfg.Proxy.UnmatchedRedirectURL) == "" {
 			w.WriteHeader(http.StatusBadRequest)
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.Write([]byte("proxy_unmatched_redirect_url is required when behavior is 302"))
@@ -401,7 +409,9 @@ func (s *Server) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// 保存配置
-		s.config.Save(s.config.ConfigFile)
+		if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
+			s.log.Errorf("\u4fdd\u5b58\u914d\u7f6e\u5931\u8d25: %v", err)
+		}
 
 		// 如果管理前缀发生了变化，重新设置路由并发送通知
 		if oldPrefix != s.config.AdminPrefix {
@@ -419,6 +429,7 @@ func (s *Server) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
 
 // 首次设置页面（合并了 wizard 功能）
 func (s *Server) handleFirstTimeSetup(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -548,8 +559,8 @@ func (s *Server) handleFirstTimeSetup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 更新邮箱和自动续期配置
-	s.config.SSL.Email = adminEmail
-	s.config.SSL.AutoRenew = config.BoolPtr(autoRenew)
+	cfg.SSL.Email = adminEmail
+	cfg.SSL.AutoRenew = config.BoolPtr(autoRenew)
 
 	// 添加代理规则（如果提供了）
 	if domain != "" && target != "" {
@@ -560,11 +571,11 @@ func (s *Server) handleFirstTimeSetup(w http.ResponseWriter, r *http.Request) {
 			Enabled: true,
 			SSLOnly: true,
 		}
-		s.config.Proxy.Rules = append(s.config.Proxy.Rules, newRule)
+		cfg.Proxy.Rules = append(cfg.Proxy.Rules, newRule)
 	}
 
 	// 保存配置（不包含密码）
-	if err := s.config.Save(s.config.ConfigFile); err != nil {
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 		s.recordFirstSetupMetric("failure", "config_save")
 		http.Error(w, "failed to save config: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -603,6 +614,7 @@ func (s *Server) handleFirstTimeSetup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -615,7 +627,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 			<div class="mb-3"><label class="form-label">确认新密码</label><input class="form-control" type="password" name="confirm" required></div>
 			<button class="btn btn-primary" type="submit">保存</button>
 			<a class="btn btn-secondary ms-2" href="%s/dashboard">返回</a>
-		</form></div></body></html>`, s.config.AdminPrefix)
+		</form></div></body></html>`, cfg.AdminPrefix)
 		return
 	}
 	if r.Method == "POST" {
@@ -631,7 +643,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// 保存配置（不包含密码）
-		if err := s.config.Save(s.config.ConfigFile); err != nil {
+		if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 			http.Error(w, "failed to save config: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -642,6 +654,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	// 获取当前会话
 	session, exists := s.sessionManager.GetSessionFromRequest(r)
 	if exists {
@@ -669,7 +682,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	})
 
 	// 重定向到登录页
-	http.Redirect(w, r, s.config.AdminPrefix+"/login", http.StatusFound)
+	http.Redirect(w, r, cfg.AdminPrefix+"/login", http.StatusFound)
 }
 
 // handleAPICloudStorageDetect 云存储服务检测API

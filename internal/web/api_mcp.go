@@ -29,7 +29,8 @@ import (
 
 // setupMCPManagementRoutes 注册以上 admin API（由 setupRoutes 调用）。
 func (s *Server) setupMCPManagementRoutes() {
-	prefix := s.config.AdminPrefix + "/api/mcp"
+	cfg := s.configSnapshot()
+	prefix := cfg.AdminPrefix + "/api/mcp"
 	s.mux.HandleFunc(prefix+"/status", s.handleMCPMgmtStatus)
 	s.mux.HandleFunc(prefix+"/tokens", s.handleMCPMgmtTokens)
 	s.mux.HandleFunc(prefix+"/audit", s.handleMCPMgmtAudit)
@@ -63,6 +64,7 @@ func publicToken(t *config.MCPToken) mcpTokenPublic {
 // ---------- GET /status ----------
 
 func (s *Server) handleMCPMgmtStatus(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, true) {
 		return
 	}
@@ -71,13 +73,13 @@ func (s *Server) handleMCPMgmtStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := map[string]any{
-		"enabled":          s.config.MCP.Enabled,
-		"path_prefix":      s.config.GetMCPPathPrefix(),
-		"stream_url_path":  s.config.AdminPrefix + s.config.GetMCPPathPrefix() + "/stream",
-		"health_url_path":  s.config.AdminPrefix + s.config.GetMCPPathPrefix() + "/health",
-		"token_count":      len(s.config.MCP.Tokens),
-		"audit_enabled":    s.config.MCP.Audit.Enabled,
-		"audit_file":       s.config.GetMCPAuditFile(),
+		"enabled":          cfg.MCP.Enabled,
+		"path_prefix":      cfg.GetMCPPathPrefix(),
+		"stream_url_path":  cfg.AdminPrefix + cfg.GetMCPPathPrefix() + "/stream",
+		"health_url_path":  cfg.AdminPrefix + cfg.GetMCPPathPrefix() + "/health",
+		"token_count":      len(cfg.MCP.Tokens),
+		"audit_enabled":    cfg.MCP.Audit.Enabled,
+		"audit_file":       cfg.GetMCPAuditFile(),
 		"protocol_version": mcp.ProtocolVersion,
 	}
 	writeJSONStatus(w, http.StatusOK, out)
@@ -86,14 +88,15 @@ func (s *Server) handleMCPMgmtStatus(w http.ResponseWriter, r *http.Request) {
 // ---------- /tokens : GET 列出, POST 创建, DELETE 删除 ----------
 
 func (s *Server) handleMCPMgmtTokens(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	switch r.Method {
 	case http.MethodGet:
 		if !s.authorizeAPI(w, r, true) {
 			return
 		}
-		out := make([]mcpTokenPublic, 0, len(s.config.MCP.Tokens))
-		for i := range s.config.MCP.Tokens {
-			out = append(out, publicToken(&s.config.MCP.Tokens[i]))
+		out := make([]mcpTokenPublic, 0, len(cfg.MCP.Tokens))
+		for i := range cfg.MCP.Tokens {
+			out = append(out, publicToken(&cfg.MCP.Tokens[i]))
 		}
 		writeJSONStatus(w, http.StatusOK, map[string]any{
 			"tokens": out,
@@ -124,6 +127,7 @@ type mcpTokenCreateReq struct {
 }
 
 func (s *Server) handleMCPMgmtTokensCreate(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	var req mcpTokenCreateReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON: " + err.Error()})
@@ -135,7 +139,7 @@ func (s *Server) handleMCPMgmtTokensCreate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	// 重名检查
-	for _, t := range s.config.MCP.Tokens {
+	for _, t := range cfg.MCP.Tokens {
 		if t.Name == req.Name {
 			writeJSONStatus(w, http.StatusConflict, map[string]string{"error": "token name already exists"})
 			return
@@ -175,9 +179,9 @@ func (s *Server) handleMCPMgmtTokensCreate(w http.ResponseWriter, r *http.Reques
 		CreatedAt:   time.Now().UTC().Format(time.RFC3339),
 		Description: req.Description,
 	}
-	s.config.MCP.Tokens = append(s.config.MCP.Tokens, entry)
-	if err := s.config.Save(s.config.ConfigFile); err != nil {
-		s.config.MCP.Tokens = s.config.MCP.Tokens[:len(s.config.MCP.Tokens)-1]
+	cfg.MCP.Tokens = append(cfg.MCP.Tokens, entry)
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
+		// 事务失败时配置保持原样，无需回滚。
 		writeJSONStatus(w, http.StatusInternalServerError, map[string]string{"error": "save config: " + err.Error()})
 		return
 	}
@@ -190,13 +194,14 @@ func (s *Server) handleMCPMgmtTokensCreate(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleMCPMgmtTokensDelete(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	name := strings.TrimSpace(r.URL.Query().Get("name"))
 	if name == "" {
 		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "name is required"})
 		return
 	}
 	idx := -1
-	for i, t := range s.config.MCP.Tokens {
+	for i, t := range cfg.MCP.Tokens {
 		if t.Name == name {
 			idx = i
 			break
@@ -206,15 +211,10 @@ func (s *Server) handleMCPMgmtTokensDelete(w http.ResponseWriter, r *http.Reques
 		writeJSONStatus(w, http.StatusNotFound, map[string]string{"error": "token not found"})
 		return
 	}
-	deleted := s.config.MCP.Tokens[idx]
-	s.config.MCP.Tokens = append(s.config.MCP.Tokens[:idx], s.config.MCP.Tokens[idx+1:]...)
-	if err := s.config.Save(s.config.ConfigFile); err != nil {
-		// 回滚
-		newList := make([]config.MCPToken, 0, len(s.config.MCP.Tokens)+1)
-		newList = append(newList, s.config.MCP.Tokens[:idx]...)
-		newList = append(newList, deleted)
-		newList = append(newList, s.config.MCP.Tokens[idx:]...)
-		s.config.MCP.Tokens = newList
+	deleted := cfg.MCP.Tokens[idx]
+	cfg.MCP.Tokens = append(cfg.MCP.Tokens[:idx], cfg.MCP.Tokens[idx+1:]...)
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
+		// 事务失败时配置保持原样，无需回滚。
 		writeJSONStatus(w, http.StatusInternalServerError, map[string]string{"error": "save config: " + err.Error()})
 		return
 	}
@@ -227,6 +227,7 @@ func (s *Server) handleMCPMgmtTokensDelete(w http.ResponseWriter, r *http.Reques
 // ---------- GET /audit?date=YYYYMMDD&tail=N ----------
 
 func (s *Server) handleMCPMgmtAudit(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, true) {
 		return
 	}
@@ -252,7 +253,7 @@ func (s *Server) handleMCPMgmtAudit(w http.ResponseWriter, r *http.Request) {
 		tail = 2000
 	}
 
-	base := s.config.GetMCPAuditFile()
+	base := cfg.GetMCPAuditFile()
 	dir := filepath.Dir(base)
 	bn := filepath.Base(base)
 	ext := filepath.Ext(bn)
@@ -308,6 +309,7 @@ func (s *Server) handleMCPMgmtAudit(w http.ResponseWriter, r *http.Request) {
 // ---------- POST /enable, /disable ----------
 
 func (s *Server) handleMCPMgmtToggle(enable bool) http.HandlerFunc {
+	cfg := s.configSnapshot()
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !s.authorizeAPI(w, r, false) {
 			return
@@ -316,7 +318,7 @@ func (s *Server) handleMCPMgmtToggle(enable bool) http.HandlerFunc {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if s.config.MCP.Enabled == enable {
+		if cfg.MCP.Enabled == enable {
 			writeJSONStatus(w, http.StatusOK, map[string]any{
 				"ok":    true,
 				"no_op": true,
@@ -324,9 +326,9 @@ func (s *Server) handleMCPMgmtToggle(enable bool) http.HandlerFunc {
 			})
 			return
 		}
-		s.config.MCP.Enabled = enable
-		if err := s.config.Save(s.config.ConfigFile); err != nil {
-			s.config.MCP.Enabled = !enable
+		cfg.MCP.Enabled = enable
+		if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
+			// 事务失败时配置保持原样，无需回滚。
 			writeJSONStatus(w, http.StatusInternalServerError, map[string]string{"error": "save config: " + err.Error()})
 			return
 		}

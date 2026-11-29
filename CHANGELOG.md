@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.0-rc4] - 2026-11-29
+
+### Fixed
+
+- 管理接口、后台页面与 MCP 写工具对配置的修改统一改为事务：在当前配置的深拷贝上编辑，校验并写入磁盘成功后才替换运行配置并热重载；保存失败时内存与磁盘都保持原样。
+- 配置读取改为快照，热重载替换整份配置时，进行中的请求不再与写入方共享同一份切片和 map。
+- MCP 鉴权每次请求读取当前生效的令牌配置，新增或撤销令牌在热重载后立即生效，不再停留在进程启动时的那份配置。
+- 管理员密码文件路径的变更随配置事务提交，热重载不再用旧配置覆盖刚写入的密码文件路径。
+- 移除 MCP 令牌创建、删除与开关在保存失败后回滚运行配置的逻辑；事务未提交时运行配置本就未变，原先的回滚会改坏正在服务的配置。
+
 ## [2.5.0-rc3] - 2026-11-20
 
 ### Changed

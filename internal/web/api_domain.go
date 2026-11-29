@@ -234,4 +234,3 @@ func getAliases(domains []string, primary string) []string {
 	}
 	return aliases
 }
-
