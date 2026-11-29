@@ -28,7 +28,8 @@ const (
 )
 
 // HashToken 用 argon2id 对明文 token 做哈希，返回 PHC 格式字符串：
-//   $argon2id$v=19$m=65536,t=1,p=2$<saltB64>$<hashB64>
+//
+//	$argon2id$v=19$m=65536,t=1,p=2$<saltB64>$<hashB64>
 func HashToken(plain string) (string, error) {
 	salt := make([]byte, argonSaltLen)
 	if _, err := rand.Read(salt); err != nil {
@@ -96,27 +97,33 @@ var (
 //
 // 注：调用方在校验通过后应缓存结果（如 SessionId → AuthResult），避免每次请求都走 argon2。
 type Authenticator struct {
-	cfg *config.MCPConfig
+	// current 每次校验时读取当前生效的 MCP 配置。配置热重载会替换整份配置对象，
+	// 挂载时拿到的指针会停在旧对象上，新增或撤销的令牌就不会生效。
+	current func() *config.MCPConfig
 
 	mu      sync.Mutex
 	buckets map[string]*rateBucket // tokenName -> bucket
 }
 
-// NewAuthenticator 创建鉴权器。
-func NewAuthenticator(cfg *config.MCPConfig) *Authenticator {
+// NewAuthenticator 创建鉴权器。current 在每次校验时返回当前生效的 MCP 配置。
+func NewAuthenticator(current func() *config.MCPConfig) *Authenticator {
 	return &Authenticator{
-		cfg:     cfg,
+		current: current,
 		buckets: make(map[string]*rateBucket),
 	}
 }
 
 // Authenticate 用明文 token + 客户端 IP 校验。
 func (a *Authenticator) Authenticate(plain, clientIP string) (*AuthResult, error) {
-	if a == nil || a.cfg == nil || plain == "" {
+	if a == nil || a.current == nil || plain == "" {
 		return nil, ErrUnauthorized
 	}
-	for i := range a.cfg.Tokens {
-		t := &a.cfg.Tokens[i]
+	cfg := a.current()
+	if cfg == nil {
+		return nil, ErrUnauthorized
+	}
+	for i := range cfg.Tokens {
+		t := &cfg.Tokens[i]
 		if t.TokenHash == "" {
 			continue
 		}

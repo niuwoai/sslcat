@@ -694,6 +694,7 @@ func (s *Server) handleAPISSLPreflight(w http.ResponseWriter, r *http.Request) {
 
 // handleAPISSLUpload 上传SSL证书
 func (s *Server) handleAPISSLUpload(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, false) { // 需要写权限
 		return
 	}
@@ -728,13 +729,13 @@ func (s *Server) handleAPISSLUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 确保证书和密钥目录存在
-	if err := os.MkdirAll(s.config.SSL.CertDir, 0755); err != nil {
+	if err := os.MkdirAll(cfg.SSL.CertDir, 0755); err != nil {
 		s.log.Errorf("Failed to create cert directory: %v", err)
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]string{"error": "failed to create cert directory"})
 		return
 	}
-	if err := os.MkdirAll(s.config.SSL.KeyDir, 0755); err != nil {
+	if err := os.MkdirAll(cfg.SSL.KeyDir, 0755); err != nil {
 		s.log.Errorf("Failed to create key directory: %v", err)
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]string{"error": "failed to create key directory"})
@@ -742,8 +743,8 @@ func (s *Server) handleAPISSLUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 使用 filepath.Join 构建路径，确保跨平台兼容性
-	certPath := filepath.Join(s.config.SSL.CertDir, req.Domain+".crt")
-	keyPath := filepath.Join(s.config.SSL.KeyDir, req.Domain+".key")
+	certPath := filepath.Join(cfg.SSL.CertDir, req.Domain+".crt")
+	keyPath := filepath.Join(cfg.SSL.KeyDir, req.Domain+".key")
 
 	if err := writeSensitiveFileAtomically(certPath, []byte(req.Certificate), 0644); err != nil {
 		s.log.Errorf("Failed to save certificate to %s: %v", certPath, err)

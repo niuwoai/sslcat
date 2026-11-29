@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/xurenlu/sslcat/internal/config"
 	"io"
 	"net/http"
 	"strconv"
@@ -178,6 +179,7 @@ func (s *Server) handleAPIWAFEvents(w http.ResponseWriter, r *http.Request) {
 
 // handleAPIWAFConfig 更新WAF配置
 func (s *Server) handleAPIWAFConfig(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, false) { // 需要写权限
 		return
 	}
@@ -204,10 +206,10 @@ func (s *Server) handleAPIWAFConfig(w http.ResponseWriter, r *http.Request) {
 		s.wafEngine.Engine.SetEnabled(*req.Enabled)
 
 		// 同时更新配置文件中的设置
-		s.config.Security.EnableWAF = *req.Enabled
+		cfg.Security.EnableWAF = *req.Enabled
 
 		// 保存配置（使用当前配置文件路径）
-		if err := s.config.Save(s.config.ConfigFile); err != nil {
+		if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 			s.log.WithFields(logrus.Fields{
 				"error": err,
 			}).Error("Failed to save WAF config")

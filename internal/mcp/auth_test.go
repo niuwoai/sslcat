@@ -74,7 +74,7 @@ func TestAuthenticator_Authenticate(t *testing.T) {
 		},
 	}
 
-	auth := NewAuthenticator(cfg)
+	auth := NewAuthenticator(func() *config.MCPConfig { return cfg })
 
 	t.Run("success returns first matching token", func(t *testing.T) {
 		res, err := auth.Authenticate(plain, "127.0.0.1")
@@ -117,7 +117,7 @@ func TestAuthenticator_IPAllowlist(t *testing.T) {
 			},
 		},
 	}
-	auth := NewAuthenticator(cfg)
+	auth := NewAuthenticator(func() *config.MCPConfig { return cfg })
 
 	if _, err := auth.Authenticate(plain, "192.168.1.5"); err != nil {
 		t.Fatalf("IP in CIDR should pass: %v", err)
@@ -143,7 +143,7 @@ func TestAuthenticator_Expired(t *testing.T) {
 			},
 		},
 	}
-	auth := NewAuthenticator(cfg)
+	auth := NewAuthenticator(func() *config.MCPConfig { return cfg })
 	if _, err := auth.Authenticate(plain, "127.0.0.1"); err != ErrExpired {
 		t.Fatalf("expected ErrExpired, got %v", err)
 	}
@@ -162,7 +162,7 @@ func TestAuthenticator_RateLimit(t *testing.T) {
 			},
 		},
 	}
-	auth := NewAuthenticator(cfg)
+	auth := NewAuthenticator(func() *config.MCPConfig { return cfg })
 	for i := 0; i < 2; i++ {
 		if _, err := auth.Authenticate(plain, "127.0.0.1"); err != nil {
 			t.Fatalf("call %d should succeed: %v", i, err)
@@ -175,12 +175,12 @@ func TestAuthenticator_RateLimit(t *testing.T) {
 
 func TestExtractBearer(t *testing.T) {
 	cases := map[string]string{
-		"":                         "",
-		"Bearer abc":               "abc",
-		"bearer xyz":               "xyz",
-		"Token xyz":                "",
-		"Bearer   spaced   ":       "spaced",
-		"Bearer":                   "",
+		"":                   "",
+		"Bearer abc":         "abc",
+		"bearer xyz":         "xyz",
+		"Token xyz":          "",
+		"Bearer   spaced   ": "spaced",
+		"Bearer":             "",
 	}
 	for in, want := range cases {
 		if got := ExtractBearer(in); got != want {

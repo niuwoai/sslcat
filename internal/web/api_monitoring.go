@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"github.com/xurenlu/sslcat/internal/config"
 	"net/http"
 	"time"
 
@@ -34,7 +35,7 @@ type MonitoringConfigResponse struct {
 	WatchdogExitOnCPUThreshold    bool `json:"watchdog_exit_on_cpu_threshold"`
 
 	// 指标存储配置
-	MetricsStorageEnabled         bool `json:"metrics_storage_enabled"`
+	MetricsStorageEnabled          bool `json:"metrics_storage_enabled"`
 	MetricsStorageSamplingInterval int  `json:"metrics_storage_sampling_interval"`
 	MetricsStorageRetentionDays    int  `json:"metrics_storage_retention_days"`
 }
@@ -55,7 +56,7 @@ func (s *Server) handleAPIMonitoringConfig(w http.ResponseWriter, r *http.Reques
 
 	if r.Method == "GET" {
 		// 获取配置
-		cfg := s.config.Monitoring
+		cfg := s.configSnapshot().Monitoring
 		metricsCfg := cfg.MetricsStorage
 		response := MonitoringConfigResponse{
 			Enabled:                  cfg.Enabled,
@@ -77,7 +78,7 @@ func (s *Server) handleAPIMonitoringConfig(w http.ResponseWriter, r *http.Reques
 			WatchdogExitOnMemoryThreshold: cfg.WatchdogExitOnMemoryThreshold,
 			WatchdogExitOnCPUThreshold:    cfg.WatchdogExitOnCPUThreshold,
 
-			MetricsStorageEnabled:         metricsCfg.Enabled,
+			MetricsStorageEnabled:          metricsCfg.Enabled,
 			MetricsStorageSamplingInterval: metricsCfg.SamplingInterval,
 			MetricsStorageRetentionDays:    metricsCfg.RetentionDays,
 		}
@@ -95,7 +96,8 @@ func (s *Server) handleAPIMonitoringConfig(w http.ResponseWriter, r *http.Reques
 		}
 
 		// 验证和更新配置
-		cfg := s.config.Monitoring
+		snapshot := s.configSnapshot()
+		cfg := snapshot.Monitoring
 
 		// 基础监控配置
 		if req.MemoryMaxUsagePercent > 0 {
@@ -195,10 +197,10 @@ func (s *Server) handleAPIMonitoringConfig(w http.ResponseWriter, r *http.Reques
 			metricsCfg.RetentionDays = req.MetricsStorageRetentionDays
 		}
 		cfg.MetricsStorage = metricsCfg
-		s.config.Monitoring = cfg
+		snapshot.Monitoring = cfg
 
 		// 保存配置到文件
-		if err := s.config.Save(s.config.ConfigFile); err != nil {
+		if err := s.updateConfig(func(current *config.Config) error { *current = *snapshot; return nil }); err != nil {
 			s.log.Errorf("保存监控配置失败: %v", err)
 			s.writeErrorResponse(w, http.StatusInternalServerError, "Failed to save config")
 			return
@@ -326,7 +328,7 @@ func (s *Server) handleAPIMonitoringWatchdogRestart(w http.ResponseWriter, r *ht
 		return
 	}
 
-	cfg := s.config.Monitoring
+	cfg := s.configSnapshot().Monitoring
 	if !cfg.WatchdogEnabled {
 		s.writeErrorResponse(w, http.StatusBadRequest, "Watchdog is not enabled")
 		return
@@ -474,4 +476,3 @@ func (s *Server) handleAPIMonitoringMetrics(w http.ResponseWriter, r *http.Reque
 
 	s.writeSuccessResponse(w, result, "Metrics retrieved successfully")
 }
-

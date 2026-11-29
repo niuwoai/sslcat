@@ -113,6 +113,7 @@ func (s *Server) ProxyRequestWithAuth(w http.ResponseWriter, r *http.Request, ru
 
 // securityMiddleware 安全中间件
 func (s *Server) securityMiddleware(w http.ResponseWriter, r *http.Request) bool {
+	cfg := s.configSnapshot()
 	clientIP := s.getClientIP(r)
 	userAgent := r.Header.Get("User-Agent")
 	path := r.URL.Path
@@ -134,7 +135,7 @@ func (s *Server) securityMiddleware(w http.ResponseWriter, r *http.Request) bool
 		return false
 	}
 
-	if !s.isLocalhostRequest(r) && s.config.Security.OutdatedBrowser.Enabled && s.config.Security.OutdatedBrowser.BlockVeryOutdated {
+	if !s.isLocalhostRequest(r) && cfg.Security.OutdatedBrowser.Enabled && cfg.Security.OutdatedBrowser.BlockVeryOutdated {
 		if userAgent != "" && security.IsVeryOutdatedBrowser(userAgent) {
 			s.log.Warnf("Very outdated browser User-Agent blocked: %s from %s", userAgent, clientIP)
 			s.securityManager.LogAccess(clientIP, userAgent, path, false)
@@ -143,7 +144,7 @@ func (s *Server) securityMiddleware(w http.ResponseWriter, r *http.Request) bool
 		}
 	}
 
-	if strings.HasPrefix(path, s.config.AdminPrefix) && !s.isLocalhostRequest(r) {
+	if strings.HasPrefix(path, cfg.AdminPrefix) && !s.isLocalhostRequest(r) {
 		if userAgent == "" {
 			s.log.Debugf("Empty User-Agent accessing admin panel from %s", clientIP)
 		} else if s.isStrictBotUserAgent(userAgent) {
@@ -160,7 +161,8 @@ func (s *Server) securityMiddleware(w http.ResponseWriter, r *http.Request) bool
 
 // proxyMiddleware 代理中间件
 func (s *Server) proxyMiddleware(w http.ResponseWriter, r *http.Request) bool {
-	if strings.HasPrefix(r.URL.Path, s.config.AdminPrefix) {
+	cfg := s.configSnapshot()
+	if strings.HasPrefix(r.URL.Path, cfg.AdminPrefix) {
 		return false
 	}
 	if strings.HasPrefix(r.URL.Path, "/debug/") {
@@ -205,9 +207,9 @@ func (s *Server) proxyMiddleware(w http.ResponseWriter, r *http.Request) bool {
 		}
 	}
 
-	switch s.config.Proxy.UnmatchedBehavior {
+	switch cfg.Proxy.UnmatchedBehavior {
 	case "302":
-		target := s.config.Proxy.UnmatchedRedirectURL
+		target := cfg.Proxy.UnmatchedRedirectURL
 		if target == "" {
 			target = "https://sslcat.com"
 		}
@@ -239,9 +241,10 @@ func (s *Server) proxyMiddleware(w http.ResponseWriter, r *http.Request) bool {
 
 // checkAuth 检查管理面板访问的会话认证
 func (s *Server) checkAuth(w http.ResponseWriter, r *http.Request) bool {
+	cfg := s.configSnapshot()
 	session, exists := s.sessionManager.GetSessionFromRequest(r)
 	if !exists {
-		http.Redirect(w, r, s.config.AdminPrefix+"/login", http.StatusFound)
+		http.Redirect(w, r, cfg.AdminPrefix+"/login", http.StatusFound)
 		return false
 	}
 	go s.userManager.LogUserAction(

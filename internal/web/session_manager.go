@@ -123,10 +123,10 @@ func (sm *SessionManager) SetSessionCookie(w http.ResponseWriter, sessionID stri
 		Name:     "sslcat_session",
 		Value:    sessionID,
 		Path:     "/",
-		Domain:   "", // 不设置 Domain，使用当前域
-		MaxAge:   8 * 3600, // 8小时
-		HttpOnly: true, // 启用 HttpOnly 防止 XSS 攻击
-		Secure:   secure, // 根据连接协议动态设置
+		Domain:   "",                      // 不设置 Domain，使用当前域
+		MaxAge:   8 * 3600,                // 8小时
+		HttpOnly: true,                    // 启用 HttpOnly 防止 XSS 攻击
+		Secure:   secure,                  // 根据连接协议动态设置
 		SameSite: http.SameSiteStrictMode, // 启用 SameSite 防止 CSRF 攻击
 	}
 

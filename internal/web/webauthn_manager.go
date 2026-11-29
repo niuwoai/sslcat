@@ -14,16 +14,16 @@ import (
 
 // WebAuthnCredential WebAuthn 凭证结构
 type WebAuthnCredential struct {
-	ID              string    `json:"id"`
-	UserID          string    `json:"user_id"`
-	Username        string    `json:"username"`
-	CredentialID    []byte    `json:"credential_id"`
-	PublicKey       []byte    `json:"public_key"`
-	Counter         uint32    `json:"counter"`
-	DeviceName      string    `json:"device_name"`      // 设备名称（如 "Chrome on MacBook"）
-	CreatedAt       time.Time `json:"created_at"`
-	LastUsedAt      time.Time `json:"last_used_at"`
-	IsActive        bool      `json:"is_active"`
+	ID           string    `json:"id"`
+	UserID       string    `json:"user_id"`
+	Username     string    `json:"username"`
+	CredentialID []byte    `json:"credential_id"`
+	PublicKey    []byte    `json:"public_key"`
+	Counter      uint32    `json:"counter"`
+	DeviceName   string    `json:"device_name"` // 设备名称（如 "Chrome on MacBook"）
+	CreatedAt    time.Time `json:"created_at"`
+	LastUsedAt   time.Time `json:"last_used_at"`
+	IsActive     bool      `json:"is_active"`
 }
 
 // WebAuthnUser WebAuthn 用户接口实现

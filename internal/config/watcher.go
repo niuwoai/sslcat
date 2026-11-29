@@ -339,6 +339,19 @@ func calculateConfigHash(configFile string) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
+// RefreshHash 按磁盘上的当前内容重新计算配置文件哈希。
+// 程序自己写入配置后调用，让文件监听把这次写入视为已处理，避免触发一次重复重载。
+func (cw *ConfigWatcher) RefreshHash() error {
+	hash, err := calculateConfigHash(cw.configFile)
+	if err != nil {
+		return err
+	}
+	cw.mutex.Lock()
+	cw.lastHash = hash
+	cw.mutex.Unlock()
+	return nil
+}
+
 // GetConfigFileInfo 获取配置文件信息
 func (cw *ConfigWatcher) GetConfigFileInfo() (map[string]interface{}, error) {
 	stat, err := os.Stat(cw.configFile)

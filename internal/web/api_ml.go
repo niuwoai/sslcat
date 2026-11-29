@@ -464,12 +464,12 @@ func (h *MLAPIHandler) handleExtractFeatures(w http.ResponseWriter, r *http.Requ
 	// 这里需要从 HTTP 请求中提取信息，或者从请求体中获取预处理的特征
 
 	var req struct {
-		Method       string        `json:"method"`
-		URL          string        `json:"url"`
+		Method       string            `json:"method"`
+		URL          string            `json:"url"`
 		Headers      map[string]string `json:"headers"`
-		RemoteAddr   string        `json:"remote_addr"`
-		StatusCode   int           `json:"status_code"`
-		ResponseTime time.Duration `json:"response_time"`
+		RemoteAddr   string            `json:"remote_addr"`
+		StatusCode   int               `json:"status_code"`
+		ResponseTime time.Duration     `json:"response_time"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		h.sendError(w, "Invalid request body", err)
@@ -480,21 +480,21 @@ func (h *MLAPIHandler) handleExtractFeatures(w http.ResponseWriter, r *http.Requ
 	// 这里简化处理，直接返回默认特征
 	features := &ml.CombinedFeatures{
 		Request: ml.RequestFeatures{
-			URLLength:         len(req.URL),
-			PathLength:        len(req.URL),
-			PathDepth:         strings.Count(req.URL, "/"),
-			ParamCount:        0,
-			HeaderCount:       len(req.Headers),
-			CookieCount:       0,
-			SpecialCharRatio:  0,
-			HasSQLKeywords:    false,
-			HasXSSKeywords:    false,
-			HasPathTraversal:  false,
-			ContentType:       "",
-			UserAgentLength:   0,
-			RefererLength:     0,
-			BodySize:          0,
-			IsHTTPS:           false,
+			URLLength:        len(req.URL),
+			PathLength:       len(req.URL),
+			PathDepth:        strings.Count(req.URL, "/"),
+			ParamCount:       0,
+			HeaderCount:      len(req.Headers),
+			CookieCount:      0,
+			SpecialCharRatio: 0,
+			HasSQLKeywords:   false,
+			HasXSSKeywords:   false,
+			HasPathTraversal: false,
+			ContentType:      "",
+			UserAgentLength:  0,
+			RefererLength:    0,
+			BodySize:         0,
+			IsHTTPS:          false,
 		},
 		IP: ml.IPFeatures{
 			RequestCount:       1,
@@ -515,11 +515,11 @@ func (h *MLAPIHandler) handleExtractFeatures(w http.ResponseWriter, r *http.Requ
 			ErrorRateTrend:  0,
 		},
 		Behavioral: ml.BehavioralFeatures{
-			PathTraversalPattern:   false,
-			ParamBruteForce:        false,
-			SequentialAccess:       false,
+			PathTraversalPattern:    false,
+			ParamBruteForce:         false,
+			SequentialAccess:        false,
 			RapidSequentialRequests: false,
-			IsScanning:             false,
+			IsScanning:              false,
 		},
 		Timestamp: time.Now(),
 	}

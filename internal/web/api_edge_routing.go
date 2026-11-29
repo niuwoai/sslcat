@@ -11,18 +11,18 @@ import (
 
 // EdgeRoutingConfigRequest 边缘路由配置请求
 type EdgeRoutingConfigRequest struct {
-	Enabled                  bool   `json:"enabled"`
-	DefaultClusterID         string `json:"default_cluster_id"`
-	FallbackStrategy         string `json:"fallback_strategy"`
-	HealthCheckInterval      int    `json:"health_check_interval"` // 毫秒
-	HealthCheckIntervalMs    int    `json:"health_check_interval_ms"`
-	HealthCheckTimeout       int    `json:"health_check_timeout"` // 毫秒
-	HealthCheckTimeoutMs     int    `json:"health_check_timeout_ms"`
-	MaxRetries               int    `json:"max_retries"`
-	RetryDelay               int    `json:"retry_delay"` // 毫秒
-	RetryDelayMs             int    `json:"retry_delay_ms"`
-	LatencyThreshold         int    `json:"latency_threshold"` // 毫秒
-	LatencyThresholdMs       int    `json:"latency_threshold_ms"`
+	Enabled               bool   `json:"enabled"`
+	DefaultClusterID      string `json:"default_cluster_id"`
+	FallbackStrategy      string `json:"fallback_strategy"`
+	HealthCheckInterval   int    `json:"health_check_interval"` // 毫秒
+	HealthCheckIntervalMs int    `json:"health_check_interval_ms"`
+	HealthCheckTimeout    int    `json:"health_check_timeout"` // 毫秒
+	HealthCheckTimeoutMs  int    `json:"health_check_timeout_ms"`
+	MaxRetries            int    `json:"max_retries"`
+	RetryDelay            int    `json:"retry_delay"` // 毫秒
+	RetryDelayMs          int    `json:"retry_delay_ms"`
+	LatencyThreshold      int    `json:"latency_threshold"` // 毫秒
+	LatencyThresholdMs    int    `json:"latency_threshold_ms"`
 }
 
 // EdgeLocationRequest 边缘位置请求
@@ -40,10 +40,10 @@ type EdgeLocationRequest struct {
 
 // EdgeClusterRequest 边缘集群请求
 type EdgeClusterRequest struct {
-	ID          string                  `json:"id"`
-	Name        string                  `json:"name"`
-	Locations   []EdgeLocationRequest   `json:"locations"`
-	LoadBalance string                  `json:"load_balance"`
+	ID          string                `json:"id"`
+	Name        string                `json:"name"`
+	Locations   []EdgeLocationRequest `json:"locations"`
+	LoadBalance string                `json:"load_balance"`
 }
 
 // handleEdgeRoutingConfig 处理边缘路由配置的 GET 和 POST 请求
@@ -141,14 +141,14 @@ func (s *Server) handleEdgeRoutingUpdateConfig(w http.ResponseWriter, r *http.Re
 
 	// 转换请求为配置
 	config := &proxy.EdgeRoutingConfig{
-		Enabled:            req.Enabled,
-		DefaultClusterID:   req.DefaultClusterID,
-		FallbackStrategy:   req.FallbackStrategy,
+		Enabled:             req.Enabled,
+		DefaultClusterID:    req.DefaultClusterID,
+		FallbackStrategy:    req.FallbackStrategy,
 		HealthCheckInterval: time.Duration(healthCheckInterval) * time.Millisecond,
 		HealthCheckTimeout:  time.Duration(healthCheckTimeout) * time.Millisecond,
-		MaxRetries:         req.MaxRetries,
-		RetryDelay:         time.Duration(retryDelay) * time.Millisecond,
-		LatencyThreshold:   time.Duration(latencyThreshold) * time.Millisecond,
+		MaxRetries:          req.MaxRetries,
+		RetryDelay:          time.Duration(retryDelay) * time.Millisecond,
+		LatencyThreshold:    time.Duration(latencyThreshold) * time.Millisecond,
 	}
 
 	// 更新配置或创建新的 Edge Routing Manager
@@ -175,14 +175,14 @@ func (s *Server) handleEdgeRoutingUpdateConfig(w http.ResponseWriter, r *http.Re
 
 	// 返回更新后的配置 - 使用 _ms 后缀格式
 	response := map[string]interface{}{
-		"enabled":                   req.Enabled,
-		"default_cluster_id":        req.DefaultClusterID,
-		"fallback_strategy":         req.FallbackStrategy,
-		"health_check_interval_ms":  healthCheckInterval,
-		"health_check_timeout_ms":   healthCheckTimeout,
-		"max_retries":               req.MaxRetries,
-		"retry_delay_ms":            retryDelay,
-		"latency_threshold_ms":      latencyThreshold,
+		"enabled":                  req.Enabled,
+		"default_cluster_id":       req.DefaultClusterID,
+		"fallback_strategy":        req.FallbackStrategy,
+		"health_check_interval_ms": healthCheckInterval,
+		"health_check_timeout_ms":  healthCheckTimeout,
+		"max_retries":              req.MaxRetries,
+		"retry_delay_ms":           retryDelay,
+		"latency_threshold_ms":     latencyThreshold,
 	}
 
 	s.sendJSON(w, response)
@@ -357,8 +357,8 @@ func (s *Server) handleEdgeRoutingAddLocation(w http.ResponseWriter, r *http.Req
 	}
 
 	s.sendJSON(w, map[string]interface{}{
-		"success": true,
-		"message": "Edge location added",
+		"success":  true,
+		"message":  "Edge location added",
 		"location": location,
 	})
 }

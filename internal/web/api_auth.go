@@ -7,6 +7,7 @@ import (
 
 // handleAPIAuthLogin 处理登录 API
 func (s *Server) handleAPIAuthLogin(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if r.Method != "POST" {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -36,7 +37,7 @@ func (s *Server) handleAPIAuthLogin(w http.ResponseWriter, r *http.Request) {
 	var authenticatedUser *User
 
 	// 1. 首先检查是否为超管用户名，如果是则优先使用超管认证
-	usernameMatch := req.Username == s.config.Admin.Username
+	usernameMatch := req.Username == cfg.Admin.Username
 	if usernameMatch {
 		// 超管用户名，优先使用超管认证
 		passwordMatch := s.verifyAdminPassword(req.Password)
@@ -158,14 +159,15 @@ func (s *Server) handleAPIAuthLogout(w http.ResponseWriter, r *http.Request) {
 
 // handleAPIAuthTOTPLogin 处理仅 TOTP 登录（忘记密码时使用）
 func (s *Server) handleAPIAuthTOTPLogin(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if r.Method != "POST" {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
 	var req struct {
-		TOTPCode        string `json:"totp_code"`
-		CaptchaText     string `json:"captcha_text"`
+		TOTPCode         string `json:"totp_code"`
+		CaptchaText      string `json:"captcha_text"`
 		CaptchaSessionID string `json:"captcha_session_id"`
 	}
 
@@ -178,7 +180,7 @@ func (s *Server) handleAPIAuthTOTPLogin(w http.ResponseWriter, r *http.Request) 
 	clientIP := s.getClientIP(r)
 
 	// 1. 检查 TOTP 是否已启用
-	if !s.config.Admin.EnableTOTP {
+	if !cfg.Admin.EnableTOTP {
 		w.WriteHeader(http.StatusBadRequest)
 		json.NewEncoder(w).Encode(map[string]string{"error": "TOTP is not enabled"})
 		return
@@ -243,7 +245,7 @@ func (s *Server) handleAPIAuthTOTPLogin(w http.ResponseWriter, r *http.Request) 
 	// 7. 创建超级管理员会话
 	userAgent := r.Header.Get("User-Agent")
 	session, err := s.sessionManager.CreateSession(
-		s.config.Admin.Username,
+		cfg.Admin.Username,
 		RoleSuperAdmin,
 		clientIP,
 		userAgent,
@@ -260,7 +262,7 @@ func (s *Server) handleAPIAuthTOTPLogin(w http.ResponseWriter, r *http.Request) 
 
 	// 记录用户操作日志
 	s.userManager.LogUserAction(
-		s.config.Admin.Username,
+		cfg.Admin.Username,
 		"totp_login_success",
 		"system",
 		"TOTP紧急登录成功（忘记密码）",
@@ -269,16 +271,16 @@ func (s *Server) handleAPIAuthTOTPLogin(w http.ResponseWriter, r *http.Request) 
 	)
 
 	// 审计
-	s.audit("totp_login_success", s.config.Admin.Username)
+	s.audit("totp_login_success", cfg.Admin.Username)
 
-	s.log.Infof("TOTP紧急登录成功: %s (IP: %s)", s.config.Admin.Username, clientIP)
+	s.log.Infof("TOTP紧急登录成功: %s (IP: %s)", cfg.Admin.Username, clientIP)
 
 	// 返回用户信息
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"success": true,
 		"user": map[string]interface{}{
-			"username": s.config.Admin.Username,
+			"username": cfg.Admin.Username,
 			"role":     RoleSuperAdmin,
 		},
 	})
@@ -286,6 +288,7 @@ func (s *Server) handleAPIAuthTOTPLogin(w http.ResponseWriter, r *http.Request) 
 
 // handleAPIAuthMe 获取当前用户信息
 func (s *Server) handleAPIAuthMe(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if r.Method != "GET" {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -306,15 +309,15 @@ func (s *Server) handleAPIAuthMe(w http.ResponseWriter, r *http.Request) {
 		isActive = user.IsActive
 	} else {
 		// 如果是配置文件中的管理员，始终为活跃状态
-		if session.Username == s.config.Admin.Username {
+		if session.Username == cfg.Admin.Username {
 			isActive = true
 		}
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"username": session.Username,
-		"role":     session.Role,
+		"username":  session.Username,
+		"role":      session.Role,
 		"is_active": isActive,
 	})
 }

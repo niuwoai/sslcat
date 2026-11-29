@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/xurenlu/sslcat/internal/config"
 	"net/http"
 	"strconv"
 	"strings"
@@ -63,6 +64,7 @@ func (s *Server) sendAdminPrefixChangeNotification(oldPrefix, newPrefix string) 
 
 // handleAPISettingsPublic 获取公开的系统设置（登录页面使用，无需认证）
 func (s *Server) handleAPISettingsPublic(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if r.Method != "GET" {
 		s.writeErrorResponse(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
@@ -71,9 +73,9 @@ func (s *Server) handleAPISettingsPublic(w http.ResponseWriter, r *http.Request)
 	// 只返回登录页面需要的公开配置信息
 	settings := map[string]interface{}{
 		"security": map[string]interface{}{
-			"enable_captcha": s.config.Security.EnableCaptcha,
+			"enable_captcha": cfg.Security.EnableCaptcha,
 		},
-		"totp_enabled":     s.config.Admin.EnableTOTP,
+		"totp_enabled":     cfg.Admin.EnableTOTP,
 		"webauthn_enabled": s.webauthnManager != nil, // WebAuthn 是否可用
 	}
 
@@ -82,6 +84,7 @@ func (s *Server) handleAPISettingsPublic(w http.ResponseWriter, r *http.Request)
 
 // handleAPISettings 获取系统设置（需要认证）
 func (s *Server) handleAPISettings(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, true) {
 		return
 	}
@@ -93,51 +96,51 @@ func (s *Server) handleAPISettings(w http.ResponseWriter, r *http.Request) {
 
 	// 返回非敏感的配置信息
 	settings := map[string]interface{}{
-		"admin_prefix":                 s.config.AdminPrefix,
-		"admin_username":               s.config.Admin.Username,
-		"ssl_email":                    s.config.SSL.Email,
-		"ssl_disable_self_signed":      s.config.SSL.DisableSelfSigned,
-		"proxy_unmatched_behavior":     s.config.Proxy.UnmatchedBehavior,
-		"proxy_unmatched_redirect_url": s.config.Proxy.UnmatchedRedirectURL,
+		"admin_prefix":                 cfg.AdminPrefix,
+		"admin_username":               cfg.Admin.Username,
+		"ssl_email":                    cfg.SSL.Email,
+		"ssl_disable_self_signed":      cfg.SSL.DisableSelfSigned,
+		"proxy_unmatched_behavior":     cfg.Proxy.UnmatchedBehavior,
+		"proxy_unmatched_redirect_url": cfg.Proxy.UnmatchedRedirectURL,
 		"proxy": map[string]interface{}{
-			"default_response_header_timeout_sec": s.config.Proxy.DefaultResponseHeaderTimeoutSec,
-			"max_idle_conns":                      s.config.Proxy.MaxIdleConns,
-			"max_idle_conns_per_host":             s.config.Proxy.MaxIdleConnsPerHost,
-			"max_conns_per_host":                  s.config.Proxy.MaxConnsPerHost,
+			"default_response_header_timeout_sec": cfg.Proxy.DefaultResponseHeaderTimeoutSec,
+			"max_idle_conns":                      cfg.Proxy.MaxIdleConns,
+			"max_idle_conns_per_host":             cfg.Proxy.MaxIdleConnsPerHost,
+			"max_conns_per_host":                  cfg.Proxy.MaxConnsPerHost,
 		},
 		"security": map[string]interface{}{
-			"enable_captcha":    s.config.Security.EnableCaptcha,
-			"enable_ddos":       s.config.Security.EnableDDOS,
-			"enable_waf":        s.config.Security.EnableWAF,
-			"enable_ua_filter":  s.config.Security.EnableUAFilter,
-			"min_form_ms":       s.config.Security.MinFormMs,
-			"max_attempts_5min": s.config.Security.MaxAttempts5Min,
-			"max_attempts":      s.config.Security.MaxAttempts,
-			"block_duration":    s.config.Security.BlockDurationStr,
+			"enable_captcha":    cfg.Security.EnableCaptcha,
+			"enable_ddos":       cfg.Security.EnableDDOS,
+			"enable_waf":        cfg.Security.EnableWAF,
+			"enable_ua_filter":  cfg.Security.EnableUAFilter,
+			"min_form_ms":       cfg.Security.MinFormMs,
+			"max_attempts_5min": cfg.Security.MaxAttempts5Min,
+			"max_attempts":      cfg.Security.MaxAttempts,
+			"block_duration":    cfg.Security.BlockDurationStr,
 		},
 		"server": map[string]interface{}{
-			"port":                     s.config.Server.Port,
-			"enable_https":             s.config.Server.EnableHTTPS,
-			"http2_enabled":            s.config.Server.HTTP2Enabled,
-			"http3_enabled":            s.config.Server.HTTP3Enabled,
-			"access_log_enabled":       s.config.Server.AccessLogEnabled,
-			"access_log_path":          s.config.Server.AccessLogPath,
-			"access_log_format":        s.config.Server.AccessLogFormat,
-			"debug":                    s.config.Server.Debug,
-			"log_level":                s.config.Server.LogLevel,
-			"shared_cache_max_size_mb": s.config.Server.SharedCacheMaxSizeMB,
+			"port":                     cfg.Server.Port,
+			"enable_https":             cfg.Server.EnableHTTPS,
+			"http2_enabled":            cfg.Server.HTTP2Enabled,
+			"http3_enabled":            cfg.Server.HTTP3Enabled,
+			"access_log_enabled":       cfg.Server.AccessLogEnabled,
+			"access_log_path":          cfg.Server.AccessLogPath,
+			"access_log_format":        cfg.Server.AccessLogFormat,
+			"debug":                    cfg.Server.Debug,
+			"log_level":                cfg.Server.LogLevel,
+			"shared_cache_max_size_mb": cfg.Server.SharedCacheMaxSizeMB,
 		},
 		"ssl": map[string]interface{}{
-			"email":               s.config.SSL.Email,
-			"disable_self_signed": s.config.SSL.DisableSelfSigned,
-			"auto_renew":          s.config.SSL.IsAutoRenewEnabled(),
+			"email":               cfg.SSL.Email,
+			"disable_self_signed": cfg.SSL.DisableSelfSigned,
+			"auto_renew":          cfg.SSL.IsAutoRenewEnabled(),
 		},
 		"monitoring": map[string]interface{}{
-			"enabled":                     s.config.Monitoring.Enabled,
-			"memory_max_usage_percent":    s.config.Monitoring.MemoryMaxUsagePercent,
-			"memory_release_cooldown_sec": s.config.Monitoring.MemoryReleaseCooldownSec,
+			"enabled":                     cfg.Monitoring.Enabled,
+			"memory_max_usage_percent":    cfg.Monitoring.MemoryMaxUsagePercent,
+			"memory_release_cooldown_sec": cfg.Monitoring.MemoryReleaseCooldownSec,
 		},
-		"totp_enabled":     s.config.Admin.EnableTOTP,
+		"totp_enabled":     cfg.Admin.EnableTOTP,
 		"webauthn_enabled": s.webauthnManager != nil, // WebAuthn 是否可用
 		"server_info": map[string]interface{}{
 			"version":    strings.TrimPrefix(s.version, "v"),
@@ -150,6 +153,7 @@ func (s *Server) handleAPISettings(w http.ResponseWriter, r *http.Request) {
 
 // handleAPISettingsUpdate 更新系统设置
 func (s *Server) handleAPISettingsUpdate(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, false) { // 需要写权限
 		return
 	}
@@ -188,7 +192,7 @@ func (s *Server) handleAPISettingsUpdate(w http.ResponseWriter, r *http.Request)
 	}
 
 	// 记录旧前缀用于路由重建
-	oldPrefix := s.config.AdminPrefix
+	oldPrefix := cfg.AdminPrefix
 	sharedCacheChanged := false
 	memoryOptionsChanged := false
 	sslConfigChanged := false
@@ -197,47 +201,47 @@ func (s *Server) handleAPISettingsUpdate(w http.ResponseWriter, r *http.Request)
 
 	// 更新配置（只更新提供的字段）
 	if req.AdminPrefix != "" {
-		s.config.AdminPrefix = req.AdminPrefix
+		cfg.AdminPrefix = req.AdminPrefix
 	}
 	if req.AdminUsername != "" {
-		s.config.Admin.Username = req.AdminUsername
+		cfg.Admin.Username = req.AdminUsername
 	}
 	if req.SSLEmail != "" {
-		s.config.SSL.Email = req.SSLEmail
+		cfg.SSL.Email = req.SSLEmail
 		sslConfigChanged = true
 	}
 	if req.SSLDisableSelfSigned != nil {
-		s.config.SSL.DisableSelfSigned = *req.SSLDisableSelfSigned
+		cfg.SSL.DisableSelfSigned = *req.SSLDisableSelfSigned
 		sslConfigChanged = true
 	}
 	if req.ProxyUnmatchedBehavior != "" {
-		s.config.Proxy.UnmatchedBehavior = req.ProxyUnmatchedBehavior
+		cfg.Proxy.UnmatchedBehavior = req.ProxyUnmatchedBehavior
 		proxyConfigChanged = true
 	}
 	if req.ProxyUnmatchedRedirectURL != "" {
-		s.config.Proxy.UnmatchedRedirectURL = req.ProxyUnmatchedRedirectURL
+		cfg.Proxy.UnmatchedRedirectURL = req.ProxyUnmatchedRedirectURL
 		proxyConfigChanged = true
 	}
 
 	// 安全设置
 	if req.Security.EnableCaptcha != nil {
-		s.config.Security.EnableCaptcha = *req.Security.EnableCaptcha
+		cfg.Security.EnableCaptcha = *req.Security.EnableCaptcha
 		securityConfigChanged = true
 	}
 	if req.Security.EnableDDOS != nil {
-		s.config.Security.EnableDDOS = *req.Security.EnableDDOS
+		cfg.Security.EnableDDOS = *req.Security.EnableDDOS
 		securityConfigChanged = true
 	}
 	if req.Security.EnableWAF != nil {
-		s.config.Security.EnableWAF = *req.Security.EnableWAF
+		cfg.Security.EnableWAF = *req.Security.EnableWAF
 		securityConfigChanged = true
 	}
 	if req.Security.EnableUAFilter != nil {
-		s.config.Security.EnableUAFilter = *req.Security.EnableUAFilter
+		cfg.Security.EnableUAFilter = *req.Security.EnableUAFilter
 		securityConfigChanged = true
 	}
 	if req.Security.MinFormMs != nil && *req.Security.MinFormMs >= 0 && *req.Security.MinFormMs <= 10000 {
-		s.config.Security.MinFormMs = *req.Security.MinFormMs
+		cfg.Security.MinFormMs = *req.Security.MinFormMs
 		securityConfigChanged = true
 	}
 
@@ -249,7 +253,7 @@ func (s *Server) handleAPISettingsUpdate(w http.ResponseWriter, r *http.Request)
 		if sizeMB > 4096 {
 			sizeMB = 4096
 		}
-		s.config.Server.SharedCacheMaxSizeMB = sizeMB
+		cfg.Server.SharedCacheMaxSizeMB = sizeMB
 		sharedCacheChanged = true
 	}
 
@@ -261,7 +265,7 @@ func (s *Server) handleAPISettingsUpdate(w http.ResponseWriter, r *http.Request)
 		if value > 90 {
 			value = 90
 		}
-		s.config.Monitoring.MemoryMaxUsagePercent = value
+		cfg.Monitoring.MemoryMaxUsagePercent = value
 		memoryOptionsChanged = true
 	}
 
@@ -270,12 +274,12 @@ func (s *Server) handleAPISettingsUpdate(w http.ResponseWriter, r *http.Request)
 		if cooldown < 60 {
 			cooldown = 60
 		}
-		s.config.Monitoring.MemoryReleaseCooldownSec = cooldown
+		cfg.Monitoring.MemoryReleaseCooldownSec = cooldown
 		memoryOptionsChanged = true
 	}
 
 	// 保存配置
-	if err := s.config.Save(s.config.ConfigFile); err != nil {
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 		s.writeErrorResponse(w, http.StatusInternalServerError, "Failed to save configuration")
 		return
 	}
@@ -313,6 +317,7 @@ func (s *Server) handleAPISettingsUpdate(w http.ResponseWriter, r *http.Request)
 
 // handleAPISettingsBasic 处理前端基础设置保存
 func (s *Server) handleAPISettingsBasic(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, false) { // 需要写权限
 		return
 	}
@@ -353,7 +358,7 @@ func (s *Server) handleAPISettingsBasic(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// 记录旧前缀用于路由重建
-	oldPrefix := s.config.AdminPrefix
+	oldPrefix := cfg.AdminPrefix
 	sharedCacheChanged := false
 	memoryOptionsChanged := false
 	sslConfigChanged := false
@@ -362,45 +367,45 @@ func (s *Server) handleAPISettingsBasic(w http.ResponseWriter, r *http.Request) 
 
 	// 更新配置（只更新提供的字段）
 	if req.AdminPrefix != "" && req.AdminPrefix != oldPrefix {
-		s.config.AdminPrefix = req.AdminPrefix
+		cfg.AdminPrefix = req.AdminPrefix
 	}
 
 	if req.HTTPSPort != "" {
 		if port, err := strconv.Atoi(req.HTTPSPort); err == nil && port > 0 && port <= 65535 {
-			s.config.Server.Port = port
+			cfg.Server.Port = port
 		}
 	}
 
 	if req.LetsEncryptEmail != "" {
-		s.config.SSL.Email = req.LetsEncryptEmail
+		cfg.SSL.Email = req.LetsEncryptEmail
 		sslConfigChanged = true
 	}
 
 	if req.SSLStaging != nil {
-		s.config.SSL.Staging = *req.SSLStaging
+		cfg.SSL.Staging = *req.SSLStaging
 		sslConfigChanged = true
 	}
 
 	if req.EnableHTTPS != nil {
-		s.config.Server.EnableHTTPS = *req.EnableHTTPS
+		cfg.Server.EnableHTTPS = *req.EnableHTTPS
 	}
 
 	if req.HTTP2Enabled != nil {
-		s.config.Server.HTTP2Enabled = *req.HTTP2Enabled
+		cfg.Server.HTTP2Enabled = *req.HTTP2Enabled
 	}
 
 	if req.HTTP3Enabled != nil {
-		s.config.Server.HTTP3Enabled = *req.HTTP3Enabled
+		cfg.Server.HTTP3Enabled = *req.HTTP3Enabled
 	}
 
 	if req.EnableDDoSProtection != nil {
-		s.config.Security.EnableDDOS = *req.EnableDDoSProtection
+		cfg.Security.EnableDDOS = *req.EnableDDoSProtection
 		securityConfigChanged = true
 	}
 
 	if req.MaxRequestsPerMinute != "" {
 		if maxReq, err := strconv.Atoi(req.MaxRequestsPerMinute); err == nil && maxReq > 0 {
-			s.config.Security.MaxAttempts5Min = maxReq
+			cfg.Security.MaxAttempts5Min = maxReq
 			// 同步更新 DDoS 防护器的阈值
 			if s.ddosProtector != nil {
 				s.ddosProtector.SetCustomRequestsPer5Minutes(maxReq)
@@ -410,26 +415,26 @@ func (s *Server) handleAPISettingsBasic(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if req.EnableRateLimit != nil {
-		s.config.Security.EnableUAFilter = *req.EnableRateLimit
+		cfg.Security.EnableUAFilter = *req.EnableRateLimit
 		securityConfigChanged = true
 	}
 
 	if req.EnableAccessLog != nil {
-		s.config.Server.AccessLogEnabled = *req.EnableAccessLog
+		cfg.Server.AccessLogEnabled = *req.EnableAccessLog
 	}
 
 	if req.AccessLogPath != nil {
-		s.config.Server.AccessLogPath = *req.AccessLogPath
+		cfg.Server.AccessLogPath = *req.AccessLogPath
 	}
 	if req.AccessLogFormat != nil && *req.AccessLogFormat != "" {
 		format := strings.ToLower(*req.AccessLogFormat)
 		if format == "nginx" || format == "apache" || format == "json" {
-			s.config.Server.AccessLogFormat = format
+			cfg.Server.AccessLogFormat = format
 		}
 	}
 
 	if req.LogLevel != "" {
-		s.config.Server.LogLevel = req.LogLevel
+		cfg.Server.LogLevel = req.LogLevel
 	}
 
 	if req.SharedCacheMaxSizeMB != nil {
@@ -440,7 +445,7 @@ func (s *Server) handleAPISettingsBasic(w http.ResponseWriter, r *http.Request) 
 		if sizeMB > 4096 {
 			sizeMB = 4096
 		}
-		s.config.Server.SharedCacheMaxSizeMB = sizeMB
+		cfg.Server.SharedCacheMaxSizeMB = sizeMB
 		sharedCacheChanged = true
 	}
 
@@ -452,7 +457,7 @@ func (s *Server) handleAPISettingsBasic(w http.ResponseWriter, r *http.Request) 
 		if value > 90 {
 			value = 90
 		}
-		s.config.Monitoring.MemoryMaxUsagePercent = value
+		cfg.Monitoring.MemoryMaxUsagePercent = value
 		memoryOptionsChanged = true
 	}
 
@@ -461,7 +466,7 @@ func (s *Server) handleAPISettingsBasic(w http.ResponseWriter, r *http.Request) 
 		if cooldown < 60 {
 			cooldown = 60
 		}
-		s.config.Monitoring.MemoryReleaseCooldownSec = cooldown
+		cfg.Monitoring.MemoryReleaseCooldownSec = cooldown
 		memoryOptionsChanged = true
 	}
 
@@ -473,16 +478,16 @@ func (s *Server) handleAPISettingsBasic(w http.ResponseWriter, r *http.Request) 
 		if sec > 120 {
 			sec = 120
 		}
-		s.config.Proxy.DefaultResponseHeaderTimeoutSec = sec
+		cfg.Proxy.DefaultResponseHeaderTimeoutSec = sec
 		proxyConfigChanged = true
 	}
 
 	if memoryOptionsChanged {
-		s.updateMemoryMonitor(s.config.Monitoring.MemoryMaxUsagePercent, s.config.Monitoring.MemoryReleaseCooldownSec)
+		s.updateMemoryMonitor(cfg.Monitoring.MemoryMaxUsagePercent, cfg.Monitoring.MemoryReleaseCooldownSec)
 	}
 
 	// 保存配置
-	if err := s.config.Save(s.config.ConfigFile); err != nil {
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 		s.log.Errorf("保存配置失败: %v", err)
 		s.writeErrorResponse(w, http.StatusInternalServerError, fmt.Sprintf("Failed to save configuration: %s", err.Error()))
 		return

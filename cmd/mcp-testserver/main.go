@@ -200,7 +200,7 @@ func main() {
 type tokenPool struct{ cfg *config.MCPConfig }
 
 func (p *tokenPool) authenticator() *mcp.Authenticator {
-	return mcp.NewAuthenticator(p.cfg)
+	return mcp.NewAuthenticator(func() *config.MCPConfig { return p.cfg })
 }
 
 func withCORS(h http.Handler) http.Handler {

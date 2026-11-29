@@ -35,8 +35,8 @@ type GetServiceStatusRequest struct {
 
 // RestartServiceRequest 重启服务请求
 type RestartServiceRequest struct {
-	AppName  string `json:"app_name"`
-	Service  string `json:"service,omitempty"` // 如果为空，重启所有服务
+	AppName string `json:"app_name"`
+	Service string `json:"service,omitempty"` // 如果为空，重启所有服务
 }
 
 // StopServiceRequest 停止服务请求
@@ -266,4 +266,3 @@ func sanitizeProjectName(name string) string {
 	}
 	return result
 }
-

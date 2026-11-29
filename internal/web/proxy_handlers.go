@@ -11,6 +11,7 @@ import (
 // 代理管理
 
 func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -20,10 +21,10 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	s.translator.SetLanguage(lang)
 
 	// 获取所有代理规则
-	rules := s.config.Proxy.Rules
+	rules := cfg.Proxy.Rules
 
 	data := map[string]interface{}{
-		"AdminPrefix": s.config.AdminPrefix,
+		"AdminPrefix": cfg.AdminPrefix,
 		"Rules":       rules,
 	}
 
@@ -34,6 +35,7 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleProxyAdd(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -134,10 +136,12 @@ func (s *Server) handleProxyAdd(w http.ResponseWriter, r *http.Request) {
 				AuthSessionTimeout: authSessionTimeout,
 				AuthCookieDomain:   authCookieDomain,
 			}
-			s.config.Proxy.Rules = append(s.config.Proxy.Rules, newRule)
+			cfg.Proxy.Rules = append(cfg.Proxy.Rules, newRule)
 
 			// 保存配置
-			s.config.Save(s.config.ConfigFile)
+			if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
+				s.log.Errorf("\u4fdd\u5b58\u914d\u7f6e\u5931\u8d25: %v", err)
+			}
 
 			// 异步尝试为该域名预取/申请证书（若启用 ACME），避免阻塞 HTTP 响应
 			if s.sslManager != nil {
@@ -165,13 +169,14 @@ func (s *Server) handleProxyAdd(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleProxyEdit(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
 
 	indexStr := r.URL.Query().Get("index")
 	index, err := strconv.Atoi(indexStr)
-	if err != nil || index < 0 || index >= len(s.config.Proxy.Rules) {
+	if err != nil || index < 0 || index >= len(cfg.Proxy.Rules) {
 		http.Error(w, "invalid rule index", http.StatusBadRequest)
 		return
 	}
@@ -185,34 +190,34 @@ func (s *Server) handleProxyEdit(w http.ResponseWriter, r *http.Request) {
 		optimizeHostHeader := r.FormValue("optimize_host_header") == "on"
 
 		if domain != "" && target != "" {
-			s.config.Proxy.Rules[index].Domain = domain
-			s.config.Proxy.Rules[index].Target = target
-			s.config.Proxy.Rules[index].Enabled = enabled
-			s.config.Proxy.Rules[index].SSLOnly = sslOnly
-			s.config.Proxy.Rules[index].OptimizeHostHeader = optimizeHostHeader
-			s.config.Proxy.Rules[index].CDNEnabled = r.FormValue("cdn_enabled") == "on"
-			s.config.Proxy.Rules[index].CDNPreset = r.FormValue("cdn_preset")
+			cfg.Proxy.Rules[index].Domain = domain
+			cfg.Proxy.Rules[index].Target = target
+			cfg.Proxy.Rules[index].Enabled = enabled
+			cfg.Proxy.Rules[index].SSLOnly = sslOnly
+			cfg.Proxy.Rules[index].OptimizeHostHeader = optimizeHostHeader
+			cfg.Proxy.Rules[index].CDNEnabled = r.FormValue("cdn_enabled") == "on"
+			cfg.Proxy.Rules[index].CDNPreset = r.FormValue("cdn_preset")
 			if v := strings.TrimSpace(r.FormValue("cdn_ttl_seconds")); v != "" {
 				if n, err := strconv.Atoi(v); err == nil && n >= 0 {
-					s.config.Proxy.Rules[index].CDNDefaultTTLSeconds = n
+					cfg.Proxy.Rules[index].CDNDefaultTTLSeconds = n
 				}
 			} else {
-				s.config.Proxy.Rules[index].CDNDefaultTTLSeconds = 0
+				cfg.Proxy.Rules[index].CDNDefaultTTLSeconds = 0
 			}
 
 			// 更新云存储配置字段
-			s.config.Proxy.Rules[index].CloudStorageType = r.FormValue("cloud_storage_type")
-			s.config.Proxy.Rules[index].CloudStorageRegion = r.FormValue("cloud_storage_region")
-			s.config.Proxy.Rules[index].CloudStorageBucket = r.FormValue("cloud_storage_bucket")
-			s.config.Proxy.Rules[index].CloudStorageEndpoint = r.FormValue("cloud_storage_endpoint")
-			s.config.Proxy.Rules[index].CloudStoragePath = r.FormValue("cloud_storage_path")
-			s.config.Proxy.Rules[index].CloudStorageAccessKey = r.FormValue("cloud_storage_access_key")
-			s.config.Proxy.Rules[index].CloudStorageSecretKey = r.FormValue("cloud_storage_secret_key")
+			cfg.Proxy.Rules[index].CloudStorageType = r.FormValue("cloud_storage_type")
+			cfg.Proxy.Rules[index].CloudStorageRegion = r.FormValue("cloud_storage_region")
+			cfg.Proxy.Rules[index].CloudStorageBucket = r.FormValue("cloud_storage_bucket")
+			cfg.Proxy.Rules[index].CloudStorageEndpoint = r.FormValue("cloud_storage_endpoint")
+			cfg.Proxy.Rules[index].CloudStoragePath = r.FormValue("cloud_storage_path")
+			cfg.Proxy.Rules[index].CloudStorageAccessKey = r.FormValue("cloud_storage_access_key")
+			cfg.Proxy.Rules[index].CloudStorageSecretKey = r.FormValue("cloud_storage_secret_key")
 
 			// 处理访问控制字段
-			s.config.Proxy.Rules[index].AuthEnabled = r.FormValue("auth_enabled") == "on"
+			cfg.Proxy.Rules[index].AuthEnabled = r.FormValue("auth_enabled") == "on"
 
-			if s.config.Proxy.Rules[index].AuthEnabled {
+			if cfg.Proxy.Rules[index].AuthEnabled {
 				// 解析用户列表
 				var authUsers []config.ProxyAuthUser
 				form := r.Form
@@ -240,29 +245,29 @@ func (s *Server) handleProxyEdit(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 
-				s.config.Proxy.Rules[index].AuthUsers = authUsers
+				cfg.Proxy.Rules[index].AuthUsers = authUsers
 
 				// 会话超时时间
 				if v := strings.TrimSpace(r.FormValue("auth_session_timeout")); v != "" {
 					if n, err := strconv.Atoi(v); err == nil && n >= 300 {
-						s.config.Proxy.Rules[index].AuthSessionTimeout = n
+						cfg.Proxy.Rules[index].AuthSessionTimeout = n
 					} else {
-						s.config.Proxy.Rules[index].AuthSessionTimeout = 3600 // 默认1小时
+						cfg.Proxy.Rules[index].AuthSessionTimeout = 3600 // 默认1小时
 					}
 				} else {
-					s.config.Proxy.Rules[index].AuthSessionTimeout = 3600
+					cfg.Proxy.Rules[index].AuthSessionTimeout = 3600
 				}
 
 				// Cookie域名
-				s.config.Proxy.Rules[index].AuthCookieDomain = strings.TrimSpace(r.FormValue("auth_cookie_domain"))
-				if s.config.Proxy.Rules[index].AuthCookieDomain == "" {
-					s.config.Proxy.Rules[index].AuthCookieDomain = domain
+				cfg.Proxy.Rules[index].AuthCookieDomain = strings.TrimSpace(r.FormValue("auth_cookie_domain"))
+				if cfg.Proxy.Rules[index].AuthCookieDomain == "" {
+					cfg.Proxy.Rules[index].AuthCookieDomain = domain
 				}
 			} else {
 				// 未开启认证时清空相关字段
-				s.config.Proxy.Rules[index].AuthUsers = nil
-				s.config.Proxy.Rules[index].AuthSessionTimeout = 0
-				s.config.Proxy.Rules[index].AuthCookieDomain = ""
+				cfg.Proxy.Rules[index].AuthUsers = nil
+				cfg.Proxy.Rules[index].AuthSessionTimeout = 0
+				cfg.Proxy.Rules[index].AuthCookieDomain = ""
 
 				// 清除该域名的所有会话，确保禁用访问控制后立即生效
 				if s.proxyAuthManager != nil {
@@ -271,7 +276,9 @@ func (s *Server) handleProxyEdit(w http.ResponseWriter, r *http.Request) {
 			}
 
 			// 保存配置
-			s.config.Save(s.config.ConfigFile)
+			if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
+				s.log.Errorf("\u4fdd\u5b58\u914d\u7f6e\u5931\u8d25: %v", err)
+			}
 
 			// 异步尝试为该域名预取/申请证书（若启用 ACME），避免阻塞 HTTP 响应
 			if s.sslManager != nil {
@@ -289,7 +296,7 @@ func (s *Server) handleProxyEdit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 显示编辑表单
-	rule := s.config.Proxy.Rules[index]
+	rule := cfg.Proxy.Rules[index]
 	data := map[string]interface{}{
 		"AdminPrefix": s.config.AdminPrefix,
 		"Rule":        rule,
@@ -302,22 +309,25 @@ func (s *Server) handleProxyEdit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleProxyDelete(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
 
 	indexStr := r.URL.Query().Get("index")
 	index, err := strconv.Atoi(indexStr)
-	if err != nil || index < 0 || index >= len(s.config.Proxy.Rules) {
+	if err != nil || index < 0 || index >= len(cfg.Proxy.Rules) {
 		http.Error(w, "invalid rule index", http.StatusBadRequest)
 		return
 	}
 
 	// 删除规则
-	s.config.Proxy.Rules = append(s.config.Proxy.Rules[:index], s.config.Proxy.Rules[index+1:]...)
+	cfg.Proxy.Rules = append(cfg.Proxy.Rules[:index], cfg.Proxy.Rules[index+1:]...)
 
 	// 保存配置
-	s.config.Save(s.config.ConfigFile)
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
+		s.log.Errorf("\u4fdd\u5b58\u914d\u7f6e\u5931\u8d25: %v", err)
+	}
 
 	// 重定向回代理管理页面
 	http.Redirect(w, r, s.config.AdminPrefix+"/proxy", http.StatusFound)

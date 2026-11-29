@@ -108,6 +108,7 @@ func (s *Server) handleConfigPreview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleConfigApply(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -120,11 +121,11 @@ func (s *Server) handleConfigApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 写回文件：保留原路径，避免被导入配置覆盖
-	oldPath := s.config.ConfigFile
-	*s.config = *s.pendingImport
+	oldPath := cfg.ConfigFile
+	*cfg = *s.pendingImport
 	// 恢复原有配置文件路径
-	s.config.ConfigFile = oldPath
-	if err := s.config.Save(oldPath); err != nil {
+	cfg.ConfigFile = oldPath
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 		http.Error(w, "failed to save config: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -142,6 +143,7 @@ func (s *Server) handleConfigApply(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) renderDiffHTML(d config.ConfigDiff) string {
+	cfg := s.configSnapshot()
 	// 检查是否有任何变更
 	hasChanges := len(d.ServerChanges) > 0 || len(d.SSLChanges) > 0 || len(d.AdminChanges) > 0 ||
 		len(d.SecurityChanges) > 0 || len(d.CompressionChanges) > 0 || len(d.CDNCacheChanges) > 0 ||
@@ -212,7 +214,7 @@ func (s *Server) renderDiffHTML(d config.ConfigDiff) string {
 	<div class="d-flex justify-content-between align-items-center mb-3">
 		<h3 class="mb-0">配置变更预览</h3>
 		<div>
-			<form method="POST" action="` + s.config.AdminPrefix + `/config/apply" class="d-inline">
+			<form method="POST" action="` + cfg.AdminPrefix + `/config/apply" class="d-inline">
 				<button class="btn btn-danger"` + func() string {
 		if !hasChanges {
 			return ` disabled`
@@ -220,7 +222,7 @@ func (s *Server) renderDiffHTML(d config.ConfigDiff) string {
 		return ""
 	}() + `>确认应用变更</button>
 			</form>
-			<a class="btn btn-secondary ms-2" href="` + s.config.AdminPrefix + `/settings">取消</a>
+			<a class="btn btn-secondary ms-2" href="` + cfg.AdminPrefix + `/settings">取消</a>
 		</div>
 	</div>
 	`)
@@ -246,10 +248,10 @@ func (s *Server) renderDiffHTML(d config.ConfigDiff) string {
 	b.WriteString(proxySection(d))
 
 	b.WriteString(`<div class="mt-3">
-	<form method="POST" action="` + s.config.AdminPrefix + `/config/apply" class="d-inline">
+	<form method="POST" action="` + cfg.AdminPrefix + `/config/apply" class="d-inline">
 		<button class="btn btn-danger">确认应用变更</button>
 	</form>
-	<a class="btn btn-secondary ms-2" href="` + s.config.AdminPrefix + `/settings">取消</a>
+	<a class="btn btn-secondary ms-2" href="` + cfg.AdminPrefix + `/settings">取消</a>
 	</div>`)
 
 	b.WriteString(`</div></body></html>`)

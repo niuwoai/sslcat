@@ -1557,6 +1557,11 @@ func containsPort(ports []int, port int) bool {
 }
 
 // getDefaultConfig 获取默认配置（提取自 Load 函数）
+// GetDefaultConfigForTest 返回一份默认配置，供其他包的测试构造配置使用。
+func GetDefaultConfigForTest() *Config {
+	return getDefaultConfig()
+}
+
 func getDefaultConfig() *Config {
 	return &Config{
 		Server: ServerConfig{

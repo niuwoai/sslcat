@@ -78,6 +78,7 @@ func (s *Server) handleMLExtractFeatures(w http.ResponseWriter, r *http.Request)
 // shouldFeedML 判断当前请求是否应该喂给 ML 系统
 // 排除管理面板自身、健康检查、ML/Prometheus API 等噪音路径
 func (s *Server) shouldFeedML(r *http.Request) bool {
+	cfg := s.configSnapshot()
 	if s.mlSampler == nil || s.mlInferenceEngine == nil {
 		return false
 	}
@@ -86,7 +87,7 @@ func (s *Server) shouldFeedML(r *http.Request) bool {
 	}
 	path := r.URL.Path
 
-	if s.config.AdminPrefix != "" && strings.HasPrefix(path, s.config.AdminPrefix) {
+	if cfg.AdminPrefix != "" && strings.HasPrefix(path, cfg.AdminPrefix) {
 		return false
 	}
 	if path == "/metrics" || path == "/healthz" || path == "/favicon.ico" || path == "/robots.txt" {

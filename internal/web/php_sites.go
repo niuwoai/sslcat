@@ -17,10 +17,10 @@ func (s *Server) handlePHPSites(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 检测远程环境状态
-	remoteDetector := NewPHPRemoteDetector(s.config)
+	remoteDetector := NewPHPRemoteDetector(s.configSnapshot())
 	siteStatuses := make(map[string]interface{})
 
-	for _, site := range s.config.PHPSites {
+	for _, site := range s.configSnapshot().PHPSites {
 		status, err := remoteDetector.GetRemoteEnvironmentStatus(site.Domain)
 		if err != nil {
 			s.log.Errorf("检测远程环境状态失败 %s: %v", site.Domain, err)
@@ -37,6 +37,7 @@ func (s *Server) handlePHPSites(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePHPSitesAdd(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -61,18 +62,18 @@ func (s *Server) handlePHPSitesAdd(w http.ResponseWriter, r *http.Request) {
 	}
 
 	updated := false
-	for i := range s.config.PHPSites {
-		if strings.EqualFold(s.config.PHPSites[i].Domain, domain) {
-			s.config.PHPSites[i].Root = root
-			s.config.PHPSites[i].Index = index
-			s.config.PHPSites[i].FCGIAddr = fcgi
-			s.config.PHPSites[i].Enabled = true
+	for i := range cfg.PHPSites {
+		if strings.EqualFold(cfg.PHPSites[i].Domain, domain) {
+			cfg.PHPSites[i].Root = root
+			cfg.PHPSites[i].Index = index
+			cfg.PHPSites[i].FCGIAddr = fcgi
+			cfg.PHPSites[i].Enabled = true
 			updated = true
 			break
 		}
 	}
 	if !updated {
-		s.config.PHPSites = append(s.config.PHPSites, config.PHPSite{Domain: domain, Root: root, Index: index, Enabled: true, FCGIAddr: fcgi})
+		cfg.PHPSites = append(cfg.PHPSites, config.PHPSite{Domain: domain, Root: root, Index: index, Enabled: true, FCGIAddr: fcgi})
 	}
 
 	// 异步允许域名触发证书申请（若启用 ACME），避免阻塞 HTTP 响应
@@ -81,11 +82,14 @@ func (s *Server) handlePHPSitesAdd(w http.ResponseWriter, r *http.Request) {
 			_ = s.sslManager.EnsureDomainCert(d)
 		}(domain)
 	}
-	_ = s.config.Save(s.config.ConfigFile)
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
+		s.log.Errorf("\u4fdd\u5b58\u914d\u7f6e\u5931\u8d25: %v", err)
+	}
 	http.Redirect(w, r, s.config.AdminPrefix+"/php-sites", http.StatusFound)
 }
 
 func (s *Server) handlePHPSitesDelete(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -95,13 +99,15 @@ func (s *Server) handlePHPSitesDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	domain := strings.ToLower(strings.TrimSpace(r.FormValue("domain")))
 	var out []config.PHPSite
-	for _, ss := range s.config.PHPSites {
+	for _, ss := range cfg.PHPSites {
 		if !strings.EqualFold(ss.Domain, domain) {
 			out = append(out, ss)
 		}
 	}
-	s.config.PHPSites = out
-	_ = s.config.Save(s.config.ConfigFile)
+	cfg.PHPSites = out
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
+		s.log.Errorf("\u4fdd\u5b58\u914d\u7f6e\u5931\u8d25: %v", err)
+	}
 	http.Redirect(w, r, s.config.AdminPrefix+"/php-sites", http.StatusFound)
 }
 
@@ -123,7 +129,7 @@ func (s *Server) handlePHPRemoteStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	remoteDetector := NewPHPRemoteDetector(s.config)
+	remoteDetector := NewPHPRemoteDetector(s.configSnapshot())
 	status, err := remoteDetector.GetRemoteEnvironmentStatus(domain)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -146,7 +152,7 @@ func (s *Server) handlePHPRemoteGuide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	remoteDetector := NewPHPRemoteDetector(s.config)
+	remoteDetector := NewPHPRemoteDetector(s.configSnapshot())
 	guide, err := remoteDetector.GenerateRemoteSetupGuide(domain)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -169,7 +175,7 @@ func (s *Server) handlePHPRemoteCapabilities(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	remoteDetector := NewPHPRemoteDetector(s.config)
+	remoteDetector := NewPHPRemoteDetector(s.configSnapshot())
 	capabilities, err := remoteDetector.CheckRemoteCapabilities(domain)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)

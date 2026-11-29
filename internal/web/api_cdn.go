@@ -49,6 +49,7 @@ type CacheObject struct {
 
 // handleAPICDNStats 处理CDN统计API
 func (s *Server) handleAPICDNStats(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -65,9 +66,9 @@ func (s *Server) handleAPICDNStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	response := CDNStatsResponse{
-		Enabled:          s.config.CDNCache.Enabled,
-		CacheDir:         s.config.CDNCache.CacheDir,
-		MaxSizeBytes:     s.config.CDNCache.MaxSizeBytes,
+		Enabled:          cfg.CDNCache.Enabled,
+		CacheDir:         cfg.CDNCache.CacheDir,
+		MaxSizeBytes:     cfg.CDNCache.MaxSizeBytes,
 		CurrentSizeBytes: 0,
 		TotalObjects:     0,
 		HitRate:          0,
@@ -96,7 +97,7 @@ func (s *Server) handleAPICDNStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 从配置中获取缓存规则
-	for i, rule := range s.config.CDNCache.Rules {
+	for i, rule := range cfg.CDNCache.Rules {
 		response.CacheRules = append(response.CacheRules, CacheRule{
 			ID:         fmt.Sprintf("rule_%d", i),
 			MatchType:  rule.MatchType,
@@ -219,6 +220,7 @@ func (s *Server) handleAPICDNRules(w http.ResponseWriter, r *http.Request) {
 
 // handleAPICDNRulesCreate 创建CDN规则
 func (s *Server) handleAPICDNRulesCreate(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	var req struct {
 		MatchType  string   `json:"match_type"`
 		Pattern    string   `json:"pattern"`
@@ -247,10 +249,10 @@ func (s *Server) handleAPICDNRulesCreate(w http.ResponseWriter, r *http.Request)
 		TTLSeconds: req.TTLSeconds,
 	}
 
-	s.config.CDNCache.Rules = append(s.config.CDNCache.Rules, newRule)
+	cfg.CDNCache.Rules = append(cfg.CDNCache.Rules, newRule)
 
 	// 保存配置
-	if err := s.config.Save(s.config.ConfigFile); err != nil {
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 		s.log.Errorf("保存配置失败: %v", err)
 		http.Error(w, "保存配置失败", http.StatusInternalServerError)
 		return

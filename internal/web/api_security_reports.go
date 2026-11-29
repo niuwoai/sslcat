@@ -22,19 +22,19 @@ type Report struct {
 
 // SecurityReportRequest 安全报告请求
 type SecurityReportRequest struct {
-	ReportType           string  `json:"report_type"`           // daily, weekly, monthly, custom
-	StartDate            string  `json:"start_date"`            // YYYY-MM-DD
-	EndDate              string  `json:"end_date"`              // YYYY-MM-DD
-	IncludeCharts        bool    `json:"include_charts"`
-	IncludeAttackDetails bool    `json:"include_attack_details"`
-	IncludeRecommendations bool  `json:"include_recommendations"`
-	Format               string  `json:"format"`               // pdf, html, json
+	ReportType             string `json:"report_type"` // daily, weekly, monthly, custom
+	StartDate              string `json:"start_date"`  // YYYY-MM-DD
+	EndDate                string `json:"end_date"`    // YYYY-MM-DD
+	IncludeCharts          bool   `json:"include_charts"`
+	IncludeAttackDetails   bool   `json:"include_attack_details"`
+	IncludeRecommendations bool   `json:"include_recommendations"`
+	Format                 string `json:"format"` // pdf, html, json
 }
 
 // SecurityReportResponse 安全报告响应
 type SecurityReportResponse struct {
 	ReportID    string `json:"report_id"`
-	Status      string `json:"status"`      // pending, generating, completed, failed
+	Status      string `json:"status"` // pending, generating, completed, failed
 	DownloadURL string `json:"download_url,omitempty"`
 	Error       string `json:"error,omitempty"`
 }
@@ -46,13 +46,13 @@ type ReportListResponse struct {
 
 // ReportStatus 报告状态
 type ReportStatus struct {
-	ID        string    `json:"id"`
-	Type      string    `json:"type"`
-	Status    string    `json:"status"`
-	Created   time.Time `json:"created"`
-	Completed *time.Time `json:"completed,omitempty"`
-	DownloadURL string  `json:"download_url,omitempty"`
-	Error     string    `json:"error,omitempty"`
+	ID          string     `json:"id"`
+	Type        string     `json:"type"`
+	Status      string     `json:"status"`
+	Created     time.Time  `json:"created"`
+	Completed   *time.Time `json:"completed,omitempty"`
+	DownloadURL string     `json:"download_url,omitempty"`
+	Error       string     `json:"error,omitempty"`
 }
 
 // handleSecurityReportGenerate 生成安全报告
@@ -188,10 +188,10 @@ func (s *Server) collectSecurityData(startDate, endDate time.Time) map[string]in
 func (s *Server) getWAFStatistics(startDate, endDate time.Time) map[string]interface{} {
 	// TODO: 从WAF引擎获取统计数据
 	return map[string]interface{}{
-		"total_checks":    0,
+		"total_checks":     0,
 		"blocked_requests": 0,
 		"attack_detected":  0,
-		"by_type":         make(map[string]int),
+		"by_type":          make(map[string]int),
 	}
 }
 
@@ -199,8 +199,8 @@ func (s *Server) getWAFStatistics(startDate, endDate time.Time) map[string]inter
 func (s *Server) getBlockStatistics(startDate, endDate time.Time) map[string]interface{} {
 	// TODO: 从安全管理器获取封禁统计
 	return map[string]interface{}{
-		"blocked_ips":     0,
-		"blocked_uas":     0,
+		"blocked_ips":          0,
+		"blocked_uas":          0,
 		"blocked_fingerprints": 0,
 	}
 }
@@ -543,11 +543,11 @@ func (s *Server) getRecentSecurityReports() []ReportStatus {
 
 		modTime := info.ModTime()
 		reports = append(reports, ReportStatus{
-			ID:        entry.Name(),
-			Type:      "security",
-			Status:    "completed",
-			Created:   modTime,
-			Completed: &modTime,
+			ID:          entry.Name(),
+			Type:        "security",
+			Status:      "completed",
+			Created:     modTime,
+			Completed:   &modTime,
 			DownloadURL: "/api/security-reports/download/" + entry.Name(),
 		})
 	}

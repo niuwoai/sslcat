@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/xurenlu/sslcat/internal/config"
 	"io"
 	"net/http"
 	"os"
@@ -16,6 +17,7 @@ import (
 
 // handleAPIClusterSettings 提供获取/更新集群配置的 API
 func (s *Server) handleAPIClusterSettings(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, r.Method != http.MethodGet) {
 		return
 	}
@@ -23,24 +25,24 @@ func (s *Server) handleAPIClusterSettings(w http.ResponseWriter, r *http.Request
 	switch r.Method {
 	case http.MethodGet:
 		resp := map[string]any{
-			"mode":      s.config.Cluster.Mode,
-			"node_id":   s.config.Cluster.NodeID,
-			"node_name": s.config.Cluster.NodeName,
+			"mode":      cfg.Cluster.Mode,
+			"node_id":   cfg.Cluster.NodeID,
+			"node_name": cfg.Cluster.NodeName,
 			"master": map[string]any{
-				"host":           s.config.Cluster.Master.Host,
-				"port":           s.config.Cluster.Master.Port,
-				"timeout":        s.config.Cluster.Master.Timeout,
-				"retry_interval": s.config.Cluster.Master.RetryInterval,
+				"host":           cfg.Cluster.Master.Host,
+				"port":           cfg.Cluster.Master.Port,
+				"timeout":        cfg.Cluster.Master.Timeout,
+				"retry_interval": cfg.Cluster.Master.RetryInterval,
 			},
 			"sync": map[string]any{
-				"config_enabled":  s.config.Cluster.Sync.ConfigEnabled,
-				"cert_enabled":    s.config.Cluster.Sync.CertEnabled,
-				"interval":        s.config.Cluster.Sync.Interval,
-				"timeout":         s.config.Cluster.Sync.Timeout,
-				"exclude_configs": s.config.Cluster.Sync.ExcludeConfigs,
+				"config_enabled":  cfg.Cluster.Sync.ConfigEnabled,
+				"cert_enabled":    cfg.Cluster.Sync.CertEnabled,
+				"interval":        cfg.Cluster.Sync.Interval,
+				"timeout":         cfg.Cluster.Sync.Timeout,
+				"exclude_configs": cfg.Cluster.Sync.ExcludeConfigs,
 			},
-			"port":     s.config.Cluster.Port,
-			"auth_key": maskSecret(s.config.Cluster.AuthKey),
+			"port":     cfg.Cluster.Port,
+			"auth_key": maskSecret(cfg.Cluster.AuthKey),
 		}
 		s.writeSuccessResponse(w, resp, "Cluster settings retrieved")
 		return
@@ -71,52 +73,52 @@ func (s *Server) handleAPIClusterSettings(w http.ResponseWriter, r *http.Request
 		}
 
 		if req.Mode != "" {
-			s.config.Cluster.Mode = strings.ToLower(req.Mode)
+			cfg.Cluster.Mode = strings.ToLower(req.Mode)
 		}
 		if req.NodeName != "" {
-			s.config.Cluster.NodeName = req.NodeName
+			cfg.Cluster.NodeName = req.NodeName
 		}
 		// Master
 		if req.Master.Host != "" {
-			s.config.Cluster.Master.Host = req.Master.Host
+			cfg.Cluster.Master.Host = req.Master.Host
 		}
 		if req.Master.Port != 0 {
-			s.config.Cluster.Master.Port = req.Master.Port
+			cfg.Cluster.Master.Port = req.Master.Port
 		}
 		if req.Master.AuthKey != "" {
-			s.config.Cluster.Master.AuthKey = req.Master.AuthKey
+			cfg.Cluster.Master.AuthKey = req.Master.AuthKey
 		}
 		if req.Master.Timeout != 0 {
-			s.config.Cluster.Master.Timeout = req.Master.Timeout
+			cfg.Cluster.Master.Timeout = req.Master.Timeout
 		}
 		if req.Master.RetryInterval != 0 {
-			s.config.Cluster.Master.RetryInterval = req.Master.RetryInterval
+			cfg.Cluster.Master.RetryInterval = req.Master.RetryInterval
 		}
 		// Sync
 		if req.Sync.ConfigEnabled != nil {
-			s.config.Cluster.Sync.ConfigEnabled = *req.Sync.ConfigEnabled
+			cfg.Cluster.Sync.ConfigEnabled = *req.Sync.ConfigEnabled
 		}
 		if req.Sync.CertEnabled != nil {
-			s.config.Cluster.Sync.CertEnabled = *req.Sync.CertEnabled
+			cfg.Cluster.Sync.CertEnabled = *req.Sync.CertEnabled
 		}
 		if req.Sync.Interval != nil {
-			s.config.Cluster.Sync.Interval = *req.Sync.Interval
+			cfg.Cluster.Sync.Interval = *req.Sync.Interval
 		}
 		if req.Sync.Timeout != nil {
-			s.config.Cluster.Sync.Timeout = *req.Sync.Timeout
+			cfg.Cluster.Sync.Timeout = *req.Sync.Timeout
 		}
 		if req.Sync.ExcludeConfigs != nil {
-			s.config.Cluster.Sync.ExcludeConfigs = req.Sync.ExcludeConfigs
+			cfg.Cluster.Sync.ExcludeConfigs = req.Sync.ExcludeConfigs
 		}
 		// Cluster port/key
 		if req.Port != nil {
-			s.config.Cluster.Port = *req.Port
+			cfg.Cluster.Port = *req.Port
 		}
 		if req.AuthKey != "" {
-			s.config.Cluster.AuthKey = req.AuthKey
+			cfg.Cluster.AuthKey = req.AuthKey
 		}
 
-		if err := s.config.Save(s.config.ConfigFile); err != nil {
+		if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 			s.writeErrorResponse(w, http.StatusInternalServerError, fmt.Sprintf("Failed to save config: %v", err))
 			return
 		}
@@ -130,9 +132,10 @@ func (s *Server) handleAPIClusterSettings(w http.ResponseWriter, r *http.Request
 
 // handleAPIClusterExportCerts Master 端导出证书供 Slave 拉取
 func (s *Server) handleAPIClusterExportCerts(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	// 校验共享密钥
 	key := r.Header.Get("X-Cluster-Key")
-	if key == "" || key != s.config.Cluster.AuthKey {
+	if key == "" || key != cfg.Cluster.AuthKey {
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
@@ -150,11 +153,11 @@ func (s *Server) handleAPIClusterExportCerts(w http.ResponseWriter, r *http.Requ
 
 	// 将证书和私钥目录打包
 	paths := []string{}
-	if s.config.SSL.CertDir != "" {
-		paths = append(paths, s.config.SSL.CertDir)
+	if cfg.SSL.CertDir != "" {
+		paths = append(paths, cfg.SSL.CertDir)
 	}
-	if s.config.SSL.KeyDir != "" {
-		paths = append(paths, s.config.SSL.KeyDir)
+	if cfg.SSL.KeyDir != "" {
+		paths = append(paths, cfg.SSL.KeyDir)
 	}
 	for _, base := range paths {
 		base = filepath.Clean(base)
@@ -189,6 +192,7 @@ func (s *Server) handleAPIClusterExportCerts(w http.ResponseWriter, r *http.Requ
 
 // handleAPIClusterSyncCerts Slave 端从 Master 拉取证书并解包到本地
 func (s *Server) handleAPIClusterSyncCerts(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, false) {
 		return
 	}
@@ -196,18 +200,18 @@ func (s *Server) handleAPIClusterSyncCerts(w http.ResponseWriter, r *http.Reques
 		s.writeErrorResponse(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-	if s.config.Cluster.Master.Host == "" || s.config.Cluster.Master.Port == 0 {
+	if cfg.Cluster.Master.Host == "" || cfg.Cluster.Master.Port == 0 {
 		s.writeErrorResponse(w, http.StatusBadRequest, "Master not configured")
 		return
 	}
-	masterURL := fmt.Sprintf("http://%s:%d%s/api/cluster/export-certs", s.config.Cluster.Master.Host, s.config.Cluster.Master.Port, s.config.AdminPrefix)
+	masterURL := fmt.Sprintf("http://%s:%d%s/api/cluster/export-certs", cfg.Cluster.Master.Host, cfg.Cluster.Master.Port, cfg.AdminPrefix)
 	req, err := http.NewRequest(http.MethodGet, masterURL, nil)
 	if err != nil {
 		s.writeErrorResponse(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	req.Header.Set("X-Cluster-Key", s.config.Cluster.Master.AuthKey)
-	client := &http.Client{Timeout: time.Duration(maxInt(s.config.Cluster.Master.Timeout, 10)) * time.Second}
+	req.Header.Set("X-Cluster-Key", cfg.Cluster.Master.AuthKey)
+	client := &http.Client{Timeout: time.Duration(maxInt(cfg.Cluster.Master.Timeout, 10)) * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		s.writeErrorResponse(w, http.StatusBadGateway, fmt.Sprintf("Failed to contact master: %v", err))
@@ -219,7 +223,7 @@ func (s *Server) handleAPIClusterSyncCerts(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	// 解包 tar.gz 到本地 cert/key 目录
-	if err := s.extractCertBundle(resp.Body, s.config.SSL.CertDir, s.config.SSL.KeyDir); err != nil {
+	if err := s.extractCertBundle(resp.Body, cfg.SSL.CertDir, cfg.SSL.KeyDir); err != nil {
 		s.clusterLastSyncError = err.Error()
 		s.writeErrorResponse(w, http.StatusInternalServerError, fmt.Sprintf("Failed to extract bundle: %v", err))
 		return
@@ -293,6 +297,7 @@ func maxInt(a, b int) int {
 
 // handleAPIClusterStatus 返回集群运行状态（简版）
 func (s *Server) handleAPIClusterStatus(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, true) {
 		return
 	}
@@ -302,7 +307,7 @@ func (s *Server) handleAPIClusterStatus(w http.ResponseWriter, r *http.Request) 
 	}
 	// count certs on disk (simple .crt/.pem files in certDir)
 	certCount := 0
-	if dir := strings.TrimSpace(s.config.SSL.CertDir); dir != "" {
+	if dir := strings.TrimSpace(cfg.SSL.CertDir); dir != "" {
 		_ = filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
 			if err != nil || info == nil || info.IsDir() {
 				return nil
@@ -315,13 +320,13 @@ func (s *Server) handleAPIClusterStatus(w http.ResponseWriter, r *http.Request) 
 		})
 	}
 	status := map[string]any{
-		"mode":                     s.config.Cluster.Mode,
-		"node_id":                  s.config.Cluster.NodeID,
-		"node_name":                s.config.Cluster.NodeName,
-		"master":                   s.config.Cluster.Master.Host,
-		"port":                     s.config.Cluster.Port,
-		"sync":                     s.config.Cluster.Sync,
-		"server_port":              s.config.Server.Port,
+		"mode":                     cfg.Cluster.Mode,
+		"node_id":                  cfg.Cluster.NodeID,
+		"node_name":                cfg.Cluster.NodeName,
+		"master":                   cfg.Cluster.Master.Host,
+		"port":                     cfg.Cluster.Port,
+		"sync":                     cfg.Cluster.Sync,
+		"server_port":              cfg.Server.Port,
 		"cert_count":               certCount,
 		"last_cert_sync_at":        timeOrEmpty(s.clusterLastCertSyncAt),
 		"last_config_sync_at":      timeOrEmpty(s.clusterLastConfigSyncAt),
@@ -333,6 +338,7 @@ func (s *Server) handleAPIClusterStatus(w http.ResponseWriter, r *http.Request) 
 
 // handleAPIClusterTestMaster 测试与 Master 的连通性
 func (s *Server) handleAPIClusterTestMaster(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, true) {
 		return
 	}
@@ -340,14 +346,14 @@ func (s *Server) handleAPIClusterTestMaster(w http.ResponseWriter, r *http.Reque
 		s.writeErrorResponse(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-	if s.config.Cluster.Master.Host == "" || s.config.Cluster.Master.Port == 0 {
+	if cfg.Cluster.Master.Host == "" || cfg.Cluster.Master.Port == 0 {
 		s.writeErrorResponse(w, http.StatusBadRequest, "Master not configured")
 		return
 	}
-	url := fmt.Sprintf("http://%s:%d%s/api/cluster/settings", s.config.Cluster.Master.Host, s.config.Cluster.Master.Port, s.config.AdminPrefix)
+	url := fmt.Sprintf("http://%s:%d%s/api/cluster/settings", cfg.Cluster.Master.Host, cfg.Cluster.Master.Port, cfg.AdminPrefix)
 	req, _ := http.NewRequest(http.MethodGet, url, nil)
-	req.Header.Set("X-Cluster-Key", s.config.Cluster.Master.AuthKey)
-	client := &http.Client{Timeout: time.Duration(maxInt(s.config.Cluster.Master.Timeout, 10)) * time.Second}
+	req.Header.Set("X-Cluster-Key", cfg.Cluster.Master.AuthKey)
+	client := &http.Client{Timeout: time.Duration(maxInt(cfg.Cluster.Master.Timeout, 10)) * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		s.writeErrorResponse(w, http.StatusBadGateway, fmt.Sprintf("connect failed: %v", err))

@@ -398,6 +398,7 @@ func (s *Server) handleAPIWebAuthnBeginLogin(w http.ResponseWriter, r *http.Requ
 
 // handleAPIWebAuthnFinishLogin 完成 WebAuthn 登录
 func (s *Server) handleAPIWebAuthnFinishLogin(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if r.Method != "POST" {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -475,7 +476,7 @@ func (s *Server) handleAPIWebAuthnFinishLogin(w http.ResponseWriter, r *http.Req
 
 	// 确定用户角色（这里简化处理，实际应该从数据库获取）
 	userRole := RoleSuperAdmin // 默认超级管理员
-	if req.Username != s.config.Admin.Username {
+	if req.Username != cfg.Admin.Username {
 		// 尝试从用户管理器获取
 		if dbUser, err := s.userManager.GetUserByUsername(req.Username); err == nil {
 			userRole = dbUser.Role

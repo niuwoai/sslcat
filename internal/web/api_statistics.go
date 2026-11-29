@@ -132,10 +132,10 @@ func (s *Server) handleAPIPerformanceSummary(w http.ResponseWriter, r *http.Requ
 
 	if len(stats) == 0 {
 		s.sendJSON(w, map[string]interface{}{
-			"total_apis": 0,
-			"total_requests": 0,
+			"total_apis":        0,
+			"total_requests":    0,
 			"avg_response_time": 0,
-			"error_rate": 0,
+			"error_rate":        0,
 		})
 		return
 	}
@@ -182,15 +182,15 @@ func (s *Server) handleAPIPerformanceSummary(w http.ResponseWriter, r *http.Requ
 	}
 
 	response := map[string]interface{}{
-		"total_apis":           len(stats),
-		"total_requests":       totalRequests,
-		"avg_response_time":   avgResponseTime,
-		"error_rate":          errorRate,
+		"total_apis":            len(stats),
+		"total_requests":        totalRequests,
+		"avg_response_time":     avgResponseTime,
+		"error_rate":            errorRate,
 		"business_success_rate": businessSuccessRate,
-		"business_requests":   businessSuccess + businessErrors,
-		"slow_apis_count":     slowAPIs,
-		"fast_apis_count":     fastAPIs,
-		"generated":           time.Now(),
+		"business_requests":     businessSuccess + businessErrors,
+		"slow_apis_count":       slowAPIs,
+		"fast_apis_count":       fastAPIs,
+		"generated":             time.Now(),
 	}
 
 	s.sendJSON(w, response)

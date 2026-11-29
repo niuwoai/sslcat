@@ -23,6 +23,7 @@ func (s *Server) handleStaticSites(w http.ResponseWriter, r *http.Request) {
 
 // handleStaticSitesAdd 添加/保存静态站点
 func (s *Server) handleStaticSitesAdd(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -50,17 +51,17 @@ func (s *Server) handleStaticSitesAdd(w http.ResponseWriter, r *http.Request) {
 
 	// 写入/更新配置项
 	updated := false
-	for i := range s.config.StaticSites {
-		if strings.EqualFold(s.config.StaticSites[i].Domain, domain) {
-			s.config.StaticSites[i].Root = root
-			s.config.StaticSites[i].Index = index
-			s.config.StaticSites[i].Enabled = true
+	for i := range cfg.StaticSites {
+		if strings.EqualFold(cfg.StaticSites[i].Domain, domain) {
+			cfg.StaticSites[i].Root = root
+			cfg.StaticSites[i].Index = index
+			cfg.StaticSites[i].Enabled = true
 			updated = true
 			break
 		}
 	}
 	if !updated {
-		s.config.StaticSites = append(s.config.StaticSites, config.StaticSite{Domain: domain, Root: root, Index: index, Enabled: true})
+		cfg.StaticSites = append(cfg.StaticSites, config.StaticSite{Domain: domain, Root: root, Index: index, Enabled: true})
 	}
 
 	// 异步允许域名触发证书申请（若启用 ACME），避免阻塞 HTTP 响应
@@ -70,12 +71,15 @@ func (s *Server) handleStaticSitesAdd(w http.ResponseWriter, r *http.Request) {
 		}(domain)
 	}
 
-	_ = s.config.Save(s.config.ConfigFile)
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
+		s.log.Errorf("\u4fdd\u5b58\u914d\u7f6e\u5931\u8d25: %v", err)
+	}
 	http.Redirect(w, r, s.config.AdminPrefix+"/static-sites", http.StatusFound)
 }
 
 // handleStaticSitesDelete 删除静态站点
 func (s *Server) handleStaticSitesDelete(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -85,23 +89,26 @@ func (s *Server) handleStaticSitesDelete(w http.ResponseWriter, r *http.Request)
 	}
 	domain := strings.ToLower(strings.TrimSpace(r.FormValue("domain")))
 	var out []config.StaticSite
-	for _, ss := range s.config.StaticSites {
+	for _, ss := range cfg.StaticSites {
 		if !strings.EqualFold(ss.Domain, domain) {
 			out = append(out, ss)
 		}
 	}
-	s.config.StaticSites = out
-	_ = s.config.Save(s.config.ConfigFile)
+	cfg.StaticSites = out
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
+		s.log.Errorf("\u4fdd\u5b58\u914d\u7f6e\u5931\u8d25: %v", err)
+	}
 	http.Redirect(w, r, s.config.AdminPrefix+"/static-sites", http.StatusFound)
 }
 
 // serveStatic 若命中静态站点规则则服务本地文件
 func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) bool {
+	cfg := s.configSnapshot()
 	host := r.Host
 	if idx := strings.Index(host, ":"); idx != -1 {
 		host = host[:idx]
 	}
-	for _, site := range s.config.StaticSites {
+	for _, site := range cfg.StaticSites {
 		if !site.Enabled {
 			continue
 		}

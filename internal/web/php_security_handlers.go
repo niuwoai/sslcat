@@ -21,6 +21,7 @@ func (s *Server) handlePHPSecurity(w http.ResponseWriter, r *http.Request) {
 
 // handlePHPOptimization 处理 PHP 性能优化页面
 func (s *Server) handlePHPOptimization(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -29,7 +30,7 @@ func (s *Server) handlePHPOptimization(w http.ResponseWriter, r *http.Request) {
 	selectedDomain := r.URL.Query().Get("domain")
 
 	// 暂时重定向到安全页面，后续可以创建专门的优化页面
-	http.Redirect(w, r, s.config.AdminPrefix+"/php-sites/security?domain="+selectedDomain, http.StatusFound)
+	http.Redirect(w, r, cfg.AdminPrefix+"/php-sites/security?domain="+selectedDomain, http.StatusFound)
 }
 
 // handleAPIPHPSecurityStatus 处理 PHP 安全状态 API
@@ -45,7 +46,7 @@ func (s *Server) handleAPIPHPSecurityStatus(w http.ResponseWriter, r *http.Reque
 	}
 
 	// 创建远程检测器
-	remoteDetector := NewPHPRemoteDetector(s.config)
+	remoteDetector := NewPHPRemoteDetector(s.configSnapshot())
 
 	// 获取环境状态
 	status, err := remoteDetector.GetRemoteEnvironmentStatus(domain)
@@ -81,7 +82,7 @@ func (s *Server) handleAPIPHPSecurityScan(w http.ResponseWriter, r *http.Request
 	}
 
 	// 创建安全扫描器
-	securityScanner := NewPHPSecurityScanner(s.config)
+	securityScanner := NewPHPSecurityScanner(s.configSnapshot())
 
 	// 执行安全扫描
 	vulnerabilities, err := securityScanner.ScanForVulnerabilities(domain)
@@ -114,7 +115,7 @@ func (s *Server) handleAPIPHPSecurityPerformance(w http.ResponseWriter, r *http.
 	}
 
 	// 创建性能优化器
-	optimizer := NewPHPOptimizer(s.config)
+	optimizer := NewPHPOptimizer(s.configSnapshot())
 
 	// 获取性能指标
 	metrics, err := optimizer.GetPerformanceMetrics(domain)
@@ -148,7 +149,7 @@ func (s *Server) handleAPIPHPSecurityErrors(w http.ResponseWriter, r *http.Reque
 	}
 
 	// 创建错误处理器
-	errorHandler := NewPHPErrorHandler(s.config)
+	errorHandler := NewPHPErrorHandler(s.configSnapshot())
 
 	// 获取错误统计
 	errorStats, err := errorHandler.GetErrorStats(domain, 24)
@@ -194,7 +195,7 @@ func (s *Server) handleAPIPHPSecurityConfig(w http.ResponseWriter, r *http.Reque
 	}
 
 	// 创建安全配置检查器
-	securityConfig := NewPHPSecurityConfig(s.config)
+	securityConfig := NewPHPSecurityConfig(s.configSnapshot())
 
 	// 获取安全配置
 	config, err := securityConfig.GetSecurityConfig(domain)
@@ -230,7 +231,7 @@ func (s *Server) handleAPIPHPAdvancedSecurityScan(w http.ResponseWriter, r *http
 	}
 
 	// 创建高级安全扫描器
-	advancedSecurity := NewAdvancedPHPSecurity(s.config)
+	advancedSecurity := NewAdvancedPHPSecurity(s.configSnapshot())
 
 	// 执行高级安全扫描
 	scanResult, err := advancedSecurity.PerformAdvancedSecurityScan(domain)
@@ -245,6 +246,7 @@ func (s *Server) handleAPIPHPAdvancedSecurityScan(w http.ResponseWriter, r *http
 
 // handleAPIPHPSecurityAutoFix 处理安全自动修复 API
 func (s *Server) handleAPIPHPSecurityAutoFix(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -270,7 +272,7 @@ func (s *Server) handleAPIPHPSecurityAutoFix(w http.ResponseWriter, r *http.Requ
 	}
 
 	// 创建高级安全扫描器
-	advancedSecurity := NewAdvancedPHPSecurity(s.config)
+	advancedSecurity := NewAdvancedPHPSecurity(cfg)
 
 	// 执行自动修复
 	err := advancedSecurity.AutoFixSecurityIssues(req.Domain, req.IssueIDs)
@@ -280,7 +282,9 @@ func (s *Server) handleAPIPHPSecurityAutoFix(w http.ResponseWriter, r *http.Requ
 	}
 
 	// 保存配置
-	_ = s.config.Save(s.config.ConfigFile)
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
+		s.log.Errorf("\u4fdd\u5b58\u914d\u7f6e\u5931\u8d25: %v", err)
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
@@ -304,7 +308,7 @@ func (s *Server) handleAPIPHPSecurityRecommendations(w http.ResponseWriter, r *h
 	}
 
 	// 创建高级安全扫描器
-	advancedSecurity := NewAdvancedPHPSecurity(s.config)
+	advancedSecurity := NewAdvancedPHPSecurity(s.configSnapshot())
 
 	// 执行安全扫描获取建议
 	scanResult, err := advancedSecurity.PerformAdvancedSecurityScan(domain)

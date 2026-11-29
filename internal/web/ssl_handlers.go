@@ -12,6 +12,7 @@ import (
 // SSL management
 
 func (s *Server) handleSSL(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -20,7 +21,7 @@ func (s *Server) handleSSL(w http.ResponseWriter, r *http.Request) {
 	certs := s.sslManager.GetCertificateList()
 
 	data := map[string]interface{}{
-		"AdminPrefix":  s.config.AdminPrefix,
+		"AdminPrefix":  cfg.AdminPrefix,
 		"Certificates": certs,
 	}
 
@@ -30,13 +31,14 @@ func (s *Server) handleSSL(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSSLGenerate(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
 
 	if r.Method == "POST" {
 		// 若未设置 ACME 邮箱，提示并中止
-		if strings.TrimSpace(s.config.SSL.Email) == "" {
+		if strings.TrimSpace(cfg.SSL.Email) == "" {
 			http.Error(w, s.translator.T("ssl.acme_email_required"), http.StatusBadRequest)
 			return
 		}
@@ -93,14 +95,14 @@ func (s *Server) handleSSLGenerate(w http.ResponseWriter, r *http.Request) {
 			}
 
 			// 重定向回SSL管理页面
-			http.Redirect(w, r, s.config.AdminPrefix+"/ssl", http.StatusFound)
+			http.Redirect(w, r, cfg.AdminPrefix+"/ssl", http.StatusFound)
 			return
 		}
 	}
 
 	// 显示生成表单
 	data := map[string]interface{}{
-		"AdminPrefix": s.config.AdminPrefix,
+		"AdminPrefix": cfg.AdminPrefix,
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -109,6 +111,7 @@ func (s *Server) handleSSLGenerate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSSLUpload(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -133,11 +136,11 @@ func (s *Server) handleSSLUpload(w http.ResponseWriter, r *http.Request) {
 			</div>
 			<button class="btn btn-primary" type="submit">上传</button>
 			<a class="btn btn-secondary" href="%s/ssl">返回</a>
-		</form></div></body></html>`, s.config.AdminPrefix)
+		</form></div></body></html>`, cfg.AdminPrefix)
 		return
 	case "POST":
 		// 限制最大请求体，避免内存占用（MaxBytesReader 作用于 Body 读取层）
-		maxUpload := s.config.Server.MaxUploadBytes
+		maxUpload := cfg.Server.MaxUploadBytes
 		if maxUpload <= 0 {
 			maxUpload = 1 << 30 // fallback 1GiB
 		}
@@ -163,20 +166,20 @@ func (s *Server) handleSSLUpload(w http.ResponseWriter, r *http.Request) {
 		defer keyFile.Close()
 
 		// 确保证书和密钥目录存在
-		if err := os.MkdirAll(s.config.SSL.CertDir, 0755); err != nil {
+		if err := os.MkdirAll(cfg.SSL.CertDir, 0755); err != nil {
 			s.log.Errorf("Failed to create cert directory: %v", err)
 			http.Error(w, "failed to create cert directory", http.StatusInternalServerError)
 			return
 		}
-		if err := os.MkdirAll(s.config.SSL.KeyDir, 0755); err != nil {
+		if err := os.MkdirAll(cfg.SSL.KeyDir, 0755); err != nil {
 			s.log.Errorf("Failed to create key directory: %v", err)
 			http.Error(w, "failed to create key directory", http.StatusInternalServerError)
 			return
 		}
 
 		// 使用 filepath.Join 构建路径，确保跨平台兼容性
-		certPath := filepath.Join(s.config.SSL.CertDir, domain+".crt")
-		keyPath := filepath.Join(s.config.SSL.KeyDir, domain+".key")
+		certPath := filepath.Join(cfg.SSL.CertDir, domain+".crt")
+		keyPath := filepath.Join(cfg.SSL.KeyDir, domain+".key")
 
 		if err := streamToFile(certFile, certPath, 0644); err != nil {
 			s.log.Errorf("Failed to save certificate to %s: %v", certPath, err)
@@ -196,7 +199,7 @@ func (s *Server) handleSSLUpload(w http.ResponseWriter, r *http.Request) {
 		} else {
 			s.log.Infof("Certificate loaded to memory successfully: domain=%s", domain)
 		}
-		http.Redirect(w, r, s.config.AdminPrefix+"/ssl", http.StatusFound)
+		http.Redirect(w, r, cfg.AdminPrefix+"/ssl", http.StatusFound)
 		return
 	default:
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -205,6 +208,7 @@ func (s *Server) handleSSLUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSSLDownload(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -221,11 +225,11 @@ func (s *Server) handleSSLDownload(w http.ResponseWriter, r *http.Request) {
 	var path, filename string
 	switch typ {
 	case "cert":
-		path, filename = s.config.SSL.CertDir+"/"+domain+".crt", domain+".crt"
+		path, filename = cfg.SSL.CertDir+"/"+domain+".crt", domain+".crt"
 	case "key":
-		path, filename = s.config.SSL.KeyDir+"/"+domain+".key", domain+".key"
+		path, filename = cfg.SSL.KeyDir+"/"+domain+".key", domain+".key"
 	case "bundle":
-		path, filename = s.config.SSL.CertDir+"/"+domain+".crt", domain+"-bundle.pem"
+		path, filename = cfg.SSL.CertDir+"/"+domain+".crt", domain+"-bundle.pem"
 	default:
 		http.Error(w, "invalid type", http.StatusBadRequest)
 		return
@@ -255,6 +259,7 @@ func streamToFile(r io.Reader, dest string, mode os.FileMode) error {
 }
 
 func (s *Server) handleSSLDelete(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -270,11 +275,12 @@ func (s *Server) handleSSLDelete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 重定向回SSL管理页面
-	http.Redirect(w, r, s.config.AdminPrefix+"/ssl", http.StatusFound)
+	http.Redirect(w, r, cfg.AdminPrefix+"/ssl", http.StatusFound)
 }
 
 // handleSSLSyncACME 触发从 acme-cache 同步有效证书到 certs/keys
 func (s *Server) handleSSLSyncACME(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -291,5 +297,5 @@ func (s *Server) handleSSLSyncACME(w http.ResponseWriter, r *http.Request) {
 	} else {
 		s.log.Infof("Synced %d certificates from acme-cache", n)
 	}
-	http.Redirect(w, r, s.config.AdminPrefix+"/ssl", http.StatusFound)
+	http.Redirect(w, r, cfg.AdminPrefix+"/ssl", http.StatusFound)
 }

@@ -82,7 +82,8 @@ func (s *Server) handleUpstreamCachePurge(w http.ResponseWriter, r *http.Request
 
 // setupUpstreamCacheRoutes 设置上游缓存相关路由
 func (s *Server) setupUpstreamCacheRoutes() {
-	prefix := s.config.AdminPrefix + "/api/cache/upstream"
+	cfg := s.configSnapshot()
+	prefix := cfg.AdminPrefix + "/api/cache/upstream"
 
 	// 获取统计信息
 	s.mux.HandleFunc(prefix+"/stats", s.handleUpstreamCacheStats)

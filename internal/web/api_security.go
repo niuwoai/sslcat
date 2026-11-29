@@ -23,9 +23,9 @@ func (s *Server) handleAPISecurityBlockedList(w http.ResponseWriter, r *http.Req
 	}
 
 	result := map[string]interface{}{
-		"ips":             []map[string]interface{}{},
+		"ips":              []map[string]interface{}{},
 		"tls_fingerprints": []map[string]interface{}{},
-		"user_agents":     []map[string]interface{}{},
+		"user_agents":      []map[string]interface{}{},
 	}
 
 	// 1. 获取Security Manager的IP封禁列表（包括DDoS封禁的IP）
@@ -38,7 +38,7 @@ func (s *Server) handleAPISecurityBlockedList(w http.ResponseWriter, r *http.Req
 		} else if strings.Contains(blocked.Reason, "机器人") || strings.Contains(blocked.Reason, "bot") {
 			source = "bot"
 		}
-		
+
 		result["ips"] = append(result["ips"].([]map[string]interface{}), map[string]interface{}{
 			"source":      source,
 			"ip":          blocked.IP,
@@ -100,10 +100,10 @@ func (s *Server) handleAPISecurityBlock(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var req struct {
-		Type     string `json:"type"`      // "ip", "tls_fingerprint", "user_agent"
-		Value    string `json:"value"`     // 要封禁的值
-		Duration int    `json:"duration"`  // 封禁时长（秒），0表示永久
-		Reason   string `json:"reason"`    // 封禁原因（可选）
+		Type     string `json:"type"`     // "ip", "tls_fingerprint", "user_agent"
+		Value    string `json:"value"`    // 要封禁的值
+		Duration int    `json:"duration"` // 封禁时长（秒），0表示永久
+		Reason   string `json:"reason"`   // 封禁原因（可选）
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -134,11 +134,11 @@ func (s *Server) handleAPISecurityBlock(w http.ResponseWriter, r *http.Request) 
 			s.wafEngine.Engine.BlockMultiDim(waf.DimensionIP, req.Value, duration, reason)
 		}
 		s.writeSuccessResponse(w, map[string]interface{}{
-			"type":        "ip",
-			"value":       req.Value,
-			"duration":    req.Duration,
-			"reason":      reason,
-			"blocked_at":  time.Now().Format("2006-01-02 15:04:05"),
+			"type":       "ip",
+			"value":      req.Value,
+			"duration":   req.Duration,
+			"reason":     reason,
+			"blocked_at": time.Now().Format("2006-01-02 15:04:05"),
 		}, fmt.Sprintf("IP %s blocked successfully", req.Value))
 
 	case "tls_fingerprint":
@@ -149,22 +149,22 @@ func (s *Server) handleAPISecurityBlock(w http.ResponseWriter, r *http.Request) 
 		}
 		s.wafEngine.Engine.BlockMultiDim(waf.DimensionTLS, req.Value, duration, reason)
 		s.writeSuccessResponse(w, map[string]interface{}{
-			"type":        "tls_fingerprint",
-			"value":       req.Value[:min(len(req.Value), 16)] + "...",
-			"duration":    req.Duration,
-			"reason":      reason,
-			"blocked_at":  time.Now().Format("2006-01-02 15:04:05"),
+			"type":       "tls_fingerprint",
+			"value":      req.Value[:min(len(req.Value), 16)] + "...",
+			"duration":   req.Duration,
+			"reason":     reason,
+			"blocked_at": time.Now().Format("2006-01-02 15:04:05"),
 		}, "TLS fingerprint blocked successfully")
 
 	case "user_agent":
 		// 只封禁到security manager
 		s.securityManager.BlockUserAgent(req.Value, duration, reason)
 		s.writeSuccessResponse(w, map[string]interface{}{
-			"type":        "user_agent",
-			"value":       req.Value,
-			"duration":    req.Duration,
-			"reason":      reason,
-			"blocked_at":  time.Now().Format("2006-01-02 15:04:05"),
+			"type":       "user_agent",
+			"value":      req.Value,
+			"duration":   req.Duration,
+			"reason":     reason,
+			"blocked_at": time.Now().Format("2006-01-02 15:04:05"),
 		}, "User-Agent blocked successfully")
 
 	default:
@@ -257,13 +257,13 @@ func (s *Server) handleAPIDDoSStats(w http.ResponseWriter, r *http.Request) {
 
 	// 获取基础统计
 	stats := s.ddosProtector.GetStats()
-	
+
 	// 获取全局攻击统计
 	globalStats := s.ddosProtector.GetGlobalAttackStats()
-	
+
 	// 获取最近的攻击记录（最近50条）
 	recentAttacks := s.ddosProtector.GetAttacks(50)
-	
+
 	// 转换为JSON友好的格式
 	var attacksList []map[string]interface{}
 	for _, attack := range recentAttacks {
@@ -285,8 +285,8 @@ func (s *Server) handleAPIDDoSStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result := map[string]interface{}{
-		"stats":         stats,
-		"global_stats":  globalStats,
+		"stats":          stats,
+		"global_stats":   globalStats,
 		"recent_attacks": attacksList,
 	}
 
@@ -411,8 +411,8 @@ func (s *Server) handleAPISecurityWhitelist(w http.ResponseWriter, r *http.Reque
 		}
 
 		s.writeSuccessResponse(w, map[string]interface{}{
-			"value":        req.Value,
-			"deleted_at":   time.Now().Format("2006-01-02 15:04:05"),
+			"value":      req.Value,
+			"deleted_at": time.Now().Format("2006-01-02 15:04:05"),
 		}, "Whitelist entry removed successfully")
 		return
 	}
@@ -451,8 +451,8 @@ func (s *Server) handleAPISecurityWhitelistDelete(w http.ResponseWriter, r *http
 	}
 
 	s.writeSuccessResponse(w, map[string]interface{}{
-		"value":        req.Value,
-		"deleted_at":   time.Now().Format("2006-01-02 15:04:05"),
+		"value":      req.Value,
+		"deleted_at": time.Now().Format("2006-01-02 15:04:05"),
 	}, "Whitelist entry removed successfully")
 }
 
@@ -514,17 +514,17 @@ func (s *Server) handleAPIAttackDetails(w http.ResponseWriter, r *http.Request) 
 
 		// 构建详细信息
 		attackDetail := map[string]interface{}{
-			"id":           attack.ID,
-			"client_ip":    attack.ClientIP,
-			"user_agent":   attack.UserAgent,
-			"url":          attack.URL,
-			"method":       attack.Method,
-			"attack_type":  attack.AttackType,
-			"severity":     attack.Severity,
-			"timestamp":    attack.Timestamp.Format("2006-01-02 15:04:05"),
+			"id":            attack.ID,
+			"client_ip":     attack.ClientIP,
+			"user_agent":    attack.UserAgent,
+			"url":           attack.URL,
+			"method":        attack.Method,
+			"attack_type":   attack.AttackType,
+			"severity":      attack.Severity,
+			"timestamp":     attack.Timestamp.Format("2006-01-02 15:04:05"),
 			"timestamp_raw": attack.Timestamp,
-			"blocked":      attack.Blocked,
-			"reason":       attack.Reason,
+			"blocked":       attack.Blocked,
+			"reason":        attack.Reason,
 		}
 
 		// 添加地理位置信息（如果有）
@@ -548,8 +548,8 @@ func (s *Server) handleAPIAttackDetails(w http.ResponseWriter, r *http.Request) 
 
 	// 统计信息
 	stats := map[string]interface{}{
-		"total_count":   len(filteredAttacks),
-		"attack_type":   attackType,
+		"total_count": len(filteredAttacks),
+		"attack_type": attackType,
 		"time_range": map[string]interface{}{
 			"hours": hours,
 			"start": cutoffTime.Format("2006-01-02 15:04:05"),

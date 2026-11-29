@@ -9,30 +9,30 @@ import (
 
 // mTLSStatsResponse mTLS 统计响应
 type mTLSStatsResponse struct {
-	TotalConnections int64     `json:"total_connections"`
-	ValidCerts       int64     `json:"valid_certs"`
-	InvalidCerts     int64     `json:"invalid_certs"`
-	RevokedCerts     int64     `json:"revoked_certs"`
-	ExpiredCerts     int64     `json:"expired_certs"`
-	WhitelistedCerts int64     `json:"whitelisted_certs"`
-	BlacklistedCerts int64     `json:"blacklisted_certs"`
-	LastConnection   string    `json:"last_connection"`
-	LastCertError    string    `json:"last_cert_error"`
-	LastErrorReason  string    `json:"last_error_reason"`
+	TotalConnections int64  `json:"total_connections"`
+	ValidCerts       int64  `json:"valid_certs"`
+	InvalidCerts     int64  `json:"invalid_certs"`
+	RevokedCerts     int64  `json:"revoked_certs"`
+	ExpiredCerts     int64  `json:"expired_certs"`
+	WhitelistedCerts int64  `json:"whitelisted_certs"`
+	BlacklistedCerts int64  `json:"blacklisted_certs"`
+	LastConnection   string `json:"last_connection"`
+	LastCertError    string `json:"last_cert_error"`
+	LastErrorReason  string `json:"last_error_reason"`
 }
 
 // ClientIdentityResponse 客户端身份响应
 type ClientIdentityResponse struct {
-	CommonName         string  `json:"common_name"`
-	Organization       string  `json:"organization"`
-	OrganizationalUnit string  `json:"organizational_unit"`
-	SerialNumber       string  `json:"serial_number"`
-	Fingerprint        string  `json:"fingerprint"`
-	IsValid            bool    `json:"is_valid"`
-	IsRevoked          bool    `json:"is_revoked"`
-	NotBefore          string  `json:"not_before"`
-	NotAfter           string  `json:"not_after"`
-	DaysUntilExpiry    int     `json:"days_until_expiry"`
+	CommonName         string `json:"common_name"`
+	Organization       string `json:"organization"`
+	OrganizationalUnit string `json:"organizational_unit"`
+	SerialNumber       string `json:"serial_number"`
+	Fingerprint        string `json:"fingerprint"`
+	IsValid            bool   `json:"is_valid"`
+	IsRevoked          bool   `json:"is_revoked"`
+	NotBefore          string `json:"not_before"`
+	NotAfter           string `json:"not_after"`
+	DaysUntilExpiry    int    `json:"days_until_expiry"`
 }
 
 // mTLSConfigRequest mTLS 配置请求
@@ -88,22 +88,22 @@ func (s *Server) handlemTLSConfig(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlemTLSGetConfig(w http.ResponseWriter, r *http.Request) {
 	if s.mtlsManager == nil {
 		s.sendJSON(w, map[string]interface{}{
-			"enabled":                 false,
-			"mode":                    "optional",
-			"client_cert_required":    false,
-			"crl_check_enabled":       false,
-			"cert_pinning_enabled":    false,
+			"enabled":              false,
+			"mode":                 "optional",
+			"client_cert_required": false,
+			"crl_check_enabled":    false,
+			"cert_pinning_enabled": false,
 		})
 		return
 	}
 
 	// TODO: 返回实际配置
 	s.sendJSON(w, map[string]interface{}{
-		"enabled":                 true,
-		"mode":                    "strict",
-		"client_cert_required":    true,
-		"crl_check_enabled":       true,
-		"cert_pinning_enabled":    false,
+		"enabled":              true,
+		"mode":                 "strict",
+		"client_cert_required": true,
+		"crl_check_enabled":    true,
+		"cert_pinning_enabled": false,
 	})
 }
 
@@ -125,11 +125,11 @@ func (s *Server) handlemTLSUpdateConfig(w http.ResponseWriter, r *http.Request) 
 
 	// 返回更新后的完整配置
 	s.sendJSON(w, map[string]interface{}{
-		"enabled":                req.Enabled,
-		"mode":                   req.Mode,
-		"client_cert_required":   req.ClientCertRequired,
-		"crl_check_enabled":      false, // 默认值，因为请求结构体中没有这个字段
-		"cert_pinning_enabled":   req.CertPinningEnabled,
+		"enabled":              req.Enabled,
+		"mode":                 req.Mode,
+		"client_cert_required": req.ClientCertRequired,
+		"crl_check_enabled":    false, // 默认值，因为请求结构体中没有这个字段
+		"cert_pinning_enabled": req.CertPinningEnabled,
 	})
 }
 
@@ -261,13 +261,13 @@ func (s *Server) handlemTLSGenerateClientCert(w http.ResponseWriter, r *http.Req
 	}
 
 	s.sendJSON(w, map[string]interface{}{
-		"success":        true,
-		"certificate":    string(certPEM),
-		"private_key":    string(keyPEM),
-		"common_name":    req.CommonName,
-		"organization":   req.Organization,
-		"validity_days":  req.ValidityDays,
-		"expires_at":     time.Now().Add(validity).Format(time.RFC3339),
+		"success":       true,
+		"certificate":   string(certPEM),
+		"private_key":   string(keyPEM),
+		"common_name":   req.CommonName,
+		"organization":  req.Organization,
+		"validity_days": req.ValidityDays,
+		"expires_at":    time.Now().Add(validity).Format(time.RFC3339),
 	})
 }
 
@@ -347,6 +347,7 @@ func (s *Server) handlemTLSRevokeCertificate(w http.ResponseWriter, r *http.Requ
 
 // handlemTLSWhitelistDelete 从白名单删除证书（支持 URL 路径参数）
 func (s *Server) handlemTLSWhitelistDelete(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if r.Method != http.MethodDelete {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -355,7 +356,7 @@ func (s *Server) handlemTLSWhitelistDelete(w http.ResponseWriter, r *http.Reques
 	// 从 URL 路径中提取序列号
 	// URL 格式: /api/mtls/whitelist/{serial}
 	path := r.URL.Path
-	prefix := s.config.AdminPrefix + "/api/mtls/whitelist/"
+	prefix := cfg.AdminPrefix + "/api/mtls/whitelist/"
 	if !strings.HasPrefix(path, prefix) {
 		http.Error(w, "Invalid URL", http.StatusBadRequest)
 		return
