@@ -28,8 +28,8 @@ func (s *Server) handleAPIDNSProviders(w http.ResponseWriter, r *http.Request) {
 	availableProviders := []string{"cloudflare", "aliyun", "tencent", "godaddy", "namecheap", "aws", "custom"}
 
 	// 获取已配置的服务商
-	configuredProviders := make([]map[string]interface{}, 0, len(s.config.SSL.DNSProviders))
-	for _, provider := range s.config.SSL.DNSProviders {
+	configuredProviders := make([]map[string]interface{}, 0, len(s.currentConfig().SSL.DNSProviders))
+	for _, provider := range s.currentConfig().SSL.DNSProviders {
 		// 从缓存获取域名数量和状态
 		domainCount := 0
 		lastUpdate := ""
@@ -65,8 +65,8 @@ func (s *Server) handleAPIDNSProviders(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"available":  availableProviders,
 		"configured": configuredProviders,
-		"default":    s.config.SSL.DefaultDNSProvider,
-		"methods":    s.config.SSL.ChallengeMethods,
+		"default":    s.currentConfig().SSL.DefaultDNSProvider,
+		"methods":    s.currentConfig().SSL.ChallengeMethods,
 	})
 }
 
@@ -179,9 +179,21 @@ func (s *Server) handleAPIDNSProvidersPost(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// 在统一配置编辑锁内对候选副本做修改：保存成功后才发布到运行配置。
+	s.configEditMu.Lock()
+	defer s.configEditMu.Unlock()
+
+	candidate, err := cloneConfigForMutate(s.config)
+	if err != nil {
+		s.log.Errorf("Failed to clone config for DNS provider update: %v", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		json.NewEncoder(w).Encode(map[string]string{"error": "failed to save config"})
+		return
+	}
+
 	// 检查是否已存在
 	existingIndex := -1
-	for i, provider := range s.config.SSL.DNSProviders {
+	for i, provider := range candidate.SSL.DNSProviders {
 		if provider.Name == req.Name {
 			existingIndex = i
 			break
@@ -192,7 +204,7 @@ func (s *Server) handleAPIDNSProvidersPost(w http.ResponseWriter, r *http.Reques
 
 	if existingIndex >= 0 {
 		// 更新现有服务商
-		existingProvider := s.config.SSL.DNSProviders[existingIndex]
+		existingProvider := candidate.SSL.DNSProviders[existingIndex]
 		updatedProvider := config.DNSProvider{
 			Name:      req.Name,
 			Type:      req.Type,
@@ -219,7 +231,7 @@ func (s *Server) handleAPIDNSProvidersPost(w http.ResponseWriter, r *http.Reques
 			updatedProvider.Endpoint = existingProvider.Endpoint
 		}
 
-		s.config.SSL.DNSProviders[existingIndex] = updatedProvider
+		candidate.SSL.DNSProviders[existingIndex] = updatedProvider
 		finalProvider = updatedProvider
 	} else {
 		// 添加新服务商
@@ -233,16 +245,19 @@ func (s *Server) handleAPIDNSProvidersPost(w http.ResponseWriter, r *http.Reques
 			Endpoint:  req.Endpoint,
 			Priority:  req.Priority,
 		}
-		s.config.SSL.DNSProviders = append(s.config.SSL.DNSProviders, newProvider)
+		candidate.SSL.DNSProviders = append(candidate.SSL.DNSProviders, newProvider)
 		finalProvider = newProvider
 	}
 
-	// 保存配置
-	if err := s.config.Save(s.config.ConfigFile); err != nil {
+	// 保存候选配置：失败时不改动运行配置，也不改动运行期 DNS 组件
+	if err := candidate.Save(candidate.ConfigFile); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]string{"error": "failed to save config"})
 		return
 	}
+
+	// 持久化成功后才发布运行配置并同步运行期组件
+	s.updateConfigLocked(candidate)
 	s.syncSSLManagerConfig()
 
 	// 如果提供商已启用，注册到SSL Manager并触发缓存更新
@@ -281,18 +296,30 @@ func (s *Server) handleAPIDNSProvidersDelete(w http.ResponseWriter, r *http.Requ
 	name := strings.TrimSpace(r.URL.Query().Get("name"))
 	indexStr := strings.TrimSpace(r.URL.Query().Get("index"))
 
+	// 在统一配置编辑锁内对候选副本做修改：保存成功后才发布到运行配置。
+	s.configEditMu.Lock()
+	defer s.configEditMu.Unlock()
+
+	candidate, err := cloneConfigForMutate(s.config)
+	if err != nil {
+		s.log.Errorf("Failed to clone config for DNS provider delete: %v", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		json.NewEncoder(w).Encode(map[string]string{"error": "failed to save config"})
+		return
+	}
+
 	var targetIndex = -1
 
 	// 支持按名称或索引删除
 	if name != "" {
-		for i, provider := range s.config.SSL.DNSProviders {
+		for i, provider := range candidate.SSL.DNSProviders {
 			if provider.Name == name {
 				targetIndex = i
 				break
 			}
 		}
 	} else if indexStr != "" {
-		if index, err := strconv.Atoi(indexStr); err == nil && index >= 0 && index < len(s.config.SSL.DNSProviders) {
+		if index, err := strconv.Atoi(indexStr); err == nil && index >= 0 && index < len(candidate.SSL.DNSProviders) {
 			targetIndex = index
 		}
 	}
@@ -304,23 +331,27 @@ func (s *Server) handleAPIDNSProvidersDelete(w http.ResponseWriter, r *http.Requ
 	}
 
 	// 删除服务商
-	deletedProvider := s.config.SSL.DNSProviders[targetIndex]
-	s.config.SSL.DNSProviders = append(s.config.SSL.DNSProviders[:targetIndex], s.config.SSL.DNSProviders[targetIndex+1:]...)
+	deletedProvider := candidate.SSL.DNSProviders[targetIndex]
+	candidate.SSL.DNSProviders = append(candidate.SSL.DNSProviders[:targetIndex], candidate.SSL.DNSProviders[targetIndex+1:]...)
 
 	// 如果删除的是默认服务商，清空默认设置
-	if s.config.SSL.DefaultDNSProvider == deletedProvider.Name {
-		s.config.SSL.DefaultDNSProvider = ""
+	if candidate.SSL.DefaultDNSProvider == deletedProvider.Name {
+		candidate.SSL.DefaultDNSProvider = ""
 	}
 
-	// 从SSL Manager中注销provider
-	s.unregisterDNSProvider(deletedProvider.Name)
-
-	// 保存配置
-	if err := s.config.Save(s.config.ConfigFile); err != nil {
+	// 保存候选配置：失败时不改动运行配置，也不注销运行期 DNS provider
+	if err := candidate.Save(candidate.ConfigFile); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]string{"error": "failed to save config"})
 		return
 	}
+
+	// 持久化成功后才发布运行配置并同步运行期组件
+	s.updateConfigLocked(candidate)
+
+	// 从SSL Manager中注销provider
+	s.unregisterDNSProvider(deletedProvider.Name)
+
 	s.syncSSLManagerConfig()
 
 	w.Header().Set("Content-Type", "application/json")
@@ -460,16 +491,31 @@ func (s *Server) handleAPIDNSConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 更新配置
-	s.config.SSL.DefaultDNSProvider = req.DefaultProvider
-	s.config.SSL.ChallengeMethods = req.ChallengeMethods
+	// 在统一配置编辑锁内对候选副本做修改：保存成功后才发布到运行配置。
+	s.configEditMu.Lock()
+	defer s.configEditMu.Unlock()
 
-	// 保存配置
-	if err := s.config.Save(s.config.ConfigFile); err != nil {
+	candidate, err := cloneConfigForMutate(s.config)
+	if err != nil {
+		s.log.Errorf("Failed to clone config for DNS configuration update: %v", err)
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]string{"error": "failed to save config"})
 		return
 	}
+
+	// 更新候选配置
+	candidate.SSL.DefaultDNSProvider = req.DefaultProvider
+	candidate.SSL.ChallengeMethods = req.ChallengeMethods
+
+	// 保存候选配置：失败时不改动运行配置
+	if err := candidate.Save(candidate.ConfigFile); err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		json.NewEncoder(w).Encode(map[string]string{"error": "failed to save config"})
+		return
+	}
+
+	// 持久化成功后才发布运行配置并同步 SSL Manager
+	s.updateConfigLocked(candidate)
 	s.syncSSLManagerConfig()
 
 	w.Header().Set("Content-Type", "application/json")
@@ -745,7 +791,7 @@ func (s *Server) handleAPIDNSRefresh(w http.ResponseWriter, r *http.Request) {
 
 	// 获取所有启用的提供商名称
 	var enabledProviders []string
-	for _, provider := range s.config.SSL.DNSProviders {
+	for _, provider := range s.currentConfig().SSL.DNSProviders {
 		if provider.Enabled {
 			enabledProviders = append(enabledProviders, provider.Name)
 		}

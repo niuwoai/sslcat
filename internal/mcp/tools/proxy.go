@@ -176,22 +176,23 @@ func proxyRouteAddTool(d *Deps) *mcp.Tool {
 			if err := p.Rule.validate(); err != nil {
 				return mcp.ErrorResult(err.Error()), nil
 			}
-			if d.Config == nil {
+			if d.Config == nil && d.EditConfig == nil {
 				return mcp.ErrorResult("config not loaded"), nil
 			}
-			idx := findRuleIndex(d.Config.Proxy.Rules, p.Domain)
-			if idx < 0 {
-				return mcp.ErrorResult(fmt.Sprintf("site %q not found; create it with site_add first", p.Domain)), nil
-			}
-			site := &d.Config.Proxy.Rules[idx]
-			if findPathRuleIndex(site, p.Rule.Name) >= 0 {
-				return mcp.ErrorResult(fmt.Sprintf("route name %q already exists on site %q", p.Rule.Name, p.Domain)), nil
-			}
 			pr := p.Rule.toConfig()
-			site.PathPrefixRules = append(site.PathPrefixRules, pr)
-			if err := d.saveConfig(); err != nil {
-				site.PathPrefixRules = site.PathPrefixRules[:len(site.PathPrefixRules)-1]
-				return mcp.ErrorResult("save config failed: " + err.Error()), nil
+			if _, err := d.editConfig(func(cfg *config.Config) error {
+				idx := findRuleIndex(cfg.Proxy.Rules, p.Domain)
+				if idx < 0 {
+					return newEditError("site %q not found; create it with site_add first", p.Domain)
+				}
+				site := &cfg.Proxy.Rules[idx]
+				if findPathRuleIndex(site, p.Rule.Name) >= 0 {
+					return newEditError("route name %q already exists on site %q", p.Rule.Name, p.Domain)
+				}
+				site.PathPrefixRules = append(site.PathPrefixRules, pr)
+				return nil
+			}); err != nil {
+				return editErrorResult(err), nil
 			}
 			return mcp.TextResult(map[string]any{
 				"ok":     true,
@@ -257,53 +258,56 @@ func proxyRouteUpdateTool(d *Deps) *mcp.Tool {
 			if strings.TrimSpace(p.Name) == "" {
 				return mcp.ErrorResult("name is required"), nil
 			}
-			if d.Config == nil {
+			if d.Config == nil && d.EditConfig == nil {
 				return mcp.ErrorResult("config not loaded"), nil
 			}
-			siteIdx := findRuleIndex(d.Config.Proxy.Rules, p.Domain)
-			if siteIdx < 0 {
-				return mcp.ErrorResult(fmt.Sprintf("site %q not found", p.Domain)), nil
-			}
-			site := &d.Config.Proxy.Rules[siteIdx]
-			rIdx := findPathRuleIndex(site, p.Name)
-			if rIdx < 0 {
-				return mcp.ErrorResult(fmt.Sprintf("route %q not found on site %q", p.Name, p.Domain)), nil
-			}
-			backup := site.PathPrefixRules[rIdx]
-			r := &site.PathPrefixRules[rIdx]
-
-			if len(p.Prefixes) > 0 {
-				for i, pre := range p.Prefixes {
-					if err := validatePathPrefix(pre); err != nil {
-						return mcp.ErrorResult(fmt.Sprintf("prefixes[%d]: %v", i, err)), nil
+			var updated config.PathPrefixRule
+			if _, err := d.editConfig(func(cfg *config.Config) error {
+				siteIdx := findRuleIndex(cfg.Proxy.Rules, p.Domain)
+				if siteIdx < 0 {
+					return newEditError("site %q not found", p.Domain)
+				}
+				site := &cfg.Proxy.Rules[siteIdx]
+				rIdx := findPathRuleIndex(site, p.Name)
+				if rIdx < 0 {
+					return newEditError("route %q not found on site %q", p.Name, p.Domain)
+				}
+				if len(p.Prefixes) > 0 {
+					for i, pre := range p.Prefixes {
+						if err := validatePathPrefix(pre); err != nil {
+							return newEditError("prefixes[%d]: %v", i, err)
+						}
 					}
 				}
-				r.Prefixes = append([]string{}, p.Prefixes...)
-			}
-			if p.Exact != nil {
-				r.Exact = *p.Exact
-			}
-			if p.Enabled != nil {
-				r.Enabled = *p.Enabled
-			}
-			if len(p.Backends) > 0 {
-				for i, b := range p.Backends {
-					if err := validateBackend(b); err != nil {
-						site.PathPrefixRules[rIdx] = backup
-						return mcp.ErrorResult(fmt.Sprintf("backends[%d]: %v", i, err)), nil
+				if len(p.Backends) > 0 {
+					for i, b := range p.Backends {
+						if err := validateBackend(b); err != nil {
+							return newEditError("backends[%d]: %v", i, err)
+						}
 					}
 				}
-				r.Backends = toProxyBackends(p.Backends)
-			}
-
-			if err := d.saveConfig(); err != nil {
-				site.PathPrefixRules[rIdx] = backup
-				return mcp.ErrorResult("save config failed: " + err.Error()), nil
+				r := &site.PathPrefixRules[rIdx]
+				if len(p.Prefixes) > 0 {
+					r.Prefixes = append([]string{}, p.Prefixes...)
+				}
+				if p.Exact != nil {
+					r.Exact = *p.Exact
+				}
+				if p.Enabled != nil {
+					r.Enabled = *p.Enabled
+				}
+				if len(p.Backends) > 0 {
+					r.Backends = toProxyBackends(p.Backends)
+				}
+				updated = *r
+				return nil
+			}); err != nil {
+				return editErrorResult(err), nil
 			}
 			return mcp.TextResult(map[string]any{
 				"ok":     true,
 				"domain": p.Domain,
-				"route":  summarizePathRule(r),
+				"route":  summarizePathRule(&updated),
 			}), nil
 		},
 	}
@@ -345,14 +349,15 @@ func proxyRouteDeleteTool(d *Deps) *mcp.Tool {
 			if strings.TrimSpace(p.Name) == "" {
 				return mcp.ErrorResult("name is required"), nil
 			}
-			if d.Config == nil {
+			cfg := d.currentConfig()
+			if cfg == nil {
 				return mcp.ErrorResult("config not loaded"), nil
 			}
-			siteIdx := findRuleIndex(d.Config.Proxy.Rules, p.Domain)
+			siteIdx := findRuleIndex(cfg.Proxy.Rules, p.Domain)
 			if siteIdx < 0 {
 				return mcp.ErrorResult(fmt.Sprintf("site %q not found", p.Domain)), nil
 			}
-			site := &d.Config.Proxy.Rules[siteIdx]
+			site := &cfg.Proxy.Rules[siteIdx]
 			rIdx := findPathRuleIndex(site, p.Name)
 			if rIdx < 0 {
 				return mcp.ErrorResult(fmt.Sprintf("route %q not found on site %q", p.Name, p.Domain)), nil
@@ -373,19 +378,26 @@ func proxyRouteDeleteTool(d *Deps) *mcp.Tool {
 			}
 
 			// 真正删除
-			site.PathPrefixRules = append(site.PathPrefixRules[:rIdx], site.PathPrefixRules[rIdx+1:]...)
-			if err := d.saveConfig(); err != nil {
-				// 回滚
-				newPRs := make([]config.PathPrefixRule, 0, len(site.PathPrefixRules)+1)
-				newPRs = append(newPRs, site.PathPrefixRules[:rIdx]...)
-				newPRs = append(newPRs, snapshot)
-				newPRs = append(newPRs, site.PathPrefixRules[rIdx:]...)
-				site.PathPrefixRules = newPRs
-				return mcp.ErrorResult("save config failed: " + err.Error()), nil
+			var deleted config.PathPrefixRule
+			if _, err := d.editConfig(func(cfg *config.Config) error {
+				curSiteIdx := findRuleIndex(cfg.Proxy.Rules, p.Domain)
+				if curSiteIdx < 0 {
+					return newEditError("site %q not found", p.Domain)
+				}
+				curSite := &cfg.Proxy.Rules[curSiteIdx]
+				curRIdx := findPathRuleIndex(curSite, p.Name)
+				if curRIdx < 0 {
+					return newEditError("route %q not found on site %q", p.Name, p.Domain)
+				}
+				deleted = curSite.PathPrefixRules[curRIdx]
+				curSite.PathPrefixRules = append(curSite.PathPrefixRules[:curRIdx], curSite.PathPrefixRules[curRIdx+1:]...)
+				return nil
+			}); err != nil {
+				return editErrorResult(err), nil
 			}
 			return mcp.TextResult(map[string]any{
 				"ok":            true,
-				"deleted_route": summarizePathRule(&snapshot),
+				"deleted_route": summarizePathRule(&deleted),
 			}), nil
 		},
 	}
@@ -411,12 +423,12 @@ type upstreamHealthArgs struct {
 }
 
 type backendHealthResult struct {
-	Host       string `json:"host"`
-	Port       int    `json:"port"`
-	Reachable  bool   `json:"reachable"`
-	LatencyMS  int64  `json:"latency_ms,omitempty"`
-	Error      string `json:"error,omitempty"`
-	RouteName  string `json:"route_name,omitempty"`
+	Host      string `json:"host"`
+	Port      int    `json:"port"`
+	Reachable bool   `json:"reachable"`
+	LatencyMS int64  `json:"latency_ms,omitempty"`
+	Error     string `json:"error,omitempty"`
+	RouteName string `json:"route_name,omitempty"`
 }
 
 func upstreamHealthCheckTool(d *Deps) *mcp.Tool {
@@ -434,14 +446,15 @@ func upstreamHealthCheckTool(d *Deps) *mcp.Tool {
 			if err := validateDomain(p.Domain); err != nil {
 				return mcp.ErrorResult(err.Error()), nil
 			}
-			if d.Config == nil {
+			cfg := d.currentConfig()
+			if cfg == nil {
 				return mcp.ErrorResult("config not loaded"), nil
 			}
-			idx := findRuleIndex(d.Config.Proxy.Rules, p.Domain)
+			idx := findRuleIndex(cfg.Proxy.Rules, p.Domain)
 			if idx < 0 {
 				return mcp.ErrorResult(fmt.Sprintf("site %q not found", p.Domain)), nil
 			}
-			site := &d.Config.Proxy.Rules[idx]
+			site := &cfg.Proxy.Rules[idx]
 
 			timeout := time.Duration(p.TimeoutMS) * time.Millisecond
 			if timeout <= 0 {
@@ -504,12 +517,12 @@ func upstreamHealthCheckTool(d *Deps) *mcp.Tool {
 				}
 			}
 			return mcp.TextResult(map[string]any{
-				"domain":          p.Domain,
-				"timeout_ms":      timeout.Milliseconds(),
-				"total":           len(results),
-				"reachable":       reachable,
-				"all_reachable":   reachable == len(results),
-				"results":         results,
+				"domain":        p.Domain,
+				"timeout_ms":    timeout.Milliseconds(),
+				"total":         len(results),
+				"reachable":     reachable,
+				"all_reachable": reachable == len(results),
+				"results":       results,
 			}), nil
 		},
 	}

@@ -87,7 +87,7 @@ func formatDurationForFrontend(d time.Duration) string {
 // handleGetAISecurityConfig 获取 AI 安全配置
 func (s *Server) handleGetAISecurityConfig(w http.ResponseWriter, r *http.Request) {
 	// 将配置转换为前端需要的格式（Duration 转为字符串）
-	cfg := s.config.AISecurity
+	cfg := s.currentConfig().AISecurity
 
 	// 设置默认值
 	checkInterval := "1h"
@@ -214,11 +214,15 @@ func (s *Server) handleSaveAISecurityConfig(w http.ResponseWriter, r *http.Reque
 		MinThreatLevel: frontendConfig.MinThreatLevel,
 	}
 
-	// 更新配置
-	s.config.AISecurity = newConfig
+	s.configEditMu.Lock()
+	defer s.configEditMu.Unlock()
 
-	// 保存到文件
-	if err := s.config.Save(s.config.ConfigFile); err != nil {
+	candidate, err := cloneConfigForMutate(s.config)
+	if err == nil {
+		candidate.AISecurity = newConfig
+		err = candidate.Save(candidate.ConfigFile)
+	}
+	if err != nil {
 		s.log.Errorf("保存配置失败: %v", err)
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{
@@ -228,7 +232,7 @@ func (s *Server) handleSaveAISecurityConfig(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// 重新初始化 AI 安全分析器
+	s.updateConfigLocked(candidate)
 	s.reinitAISecurityAnalyzer()
 
 	w.Header().Set("Content-Type", "application/json")
@@ -339,7 +343,7 @@ func (s *Server) handleAISecurityAnalyzeNow(w http.ResponseWriter, r *http.Reque
 	dataCollector := ai.NewDataCollector(
 		s.ddosProtector,
 		s.securityManager,
-		s.config.AISecurity.AnalysisWindow,
+		s.currentConfig().AISecurity.AnalysisWindow,
 	)
 
 	// 收集数据
@@ -373,29 +377,25 @@ func (s *Server) handleAISecurityAnalyzeNow(w http.ResponseWriter, r *http.Reque
 
 // reinitAISecurityAnalyzer 重新初始化 AI 安全分析器
 func (s *Server) reinitAISecurityAnalyzer() {
-	if !s.config.AISecurity.Enabled || s.config.AISecurity.APIKey == "" {
+	settings := s.config.AISecurity
+	if !settings.Enabled || settings.APIKey == "" {
 		s.aiSecurityAnalyzer = nil
 		s.log.Info("AI 安全分析器已禁用")
 		return
 	}
 
-	// 设置默认值
-	if s.config.AISecurity.AnalysisWindow == 0 {
-		s.config.AISecurity.AnalysisWindow = 1 * time.Hour
+	if settings.AnalysisWindow == 0 {
+		settings.AnalysisWindow = time.Hour
 	}
 
-	// 创建新的分析器
-	s.aiSecurityAnalyzer = ai.NewSecurityAnalyzer(s.config.AISecurity, s.notificationIntegrator)
-
-	// 启动定时分析
+	s.aiSecurityAnalyzer = ai.NewSecurityAnalyzer(settings, s.notificationIntegrator)
 	dataCollector := ai.NewDataCollector(
 		s.ddosProtector,
 		s.securityManager,
-		s.config.AISecurity.AnalysisWindow,
+		settings.AnalysisWindow,
 	)
-
 	s.aiSecurityAnalyzer.Start(dataCollector.Collect)
 
 	s.log.Infof("AI 安全分析器已启动，模型: %s，间隔: %v",
-		s.config.AISecurity.Model, s.config.AISecurity.CheckInterval)
+		settings.Model, settings.CheckInterval)
 }

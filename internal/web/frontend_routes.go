@@ -19,35 +19,35 @@ func (s *Server) setupFrontendRoutes() {
 	s.mux.HandleFunc("/static/", s.handleStaticAssets)
 
 	// 静态资源路由 (JS, CSS, 图片等)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/assets/", s.handleFrontendAssets)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/logo.png", s.handleFrontendLogo)
+	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/assets/", s.handleFrontendAssets)
+	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/logo.png", s.handleFrontendLogo)
 
 	// SPA 入口路由 - 返回 index.html
-	s.mux.HandleFunc(s.config.AdminPrefix+"/spa/", s.handleSPA)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/spa", s.handleSPA)
+	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/spa/", s.handleSPA)
+	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/spa", s.handleSPA)
 
 	// 前端路由 - 让这些路由也返回 SPA
-	s.mux.HandleFunc(s.config.AdminPrefix+"/dashboard", s.handleSPA)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/mobile", s.handleSPA)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/charts", s.handleSPA)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/proxy", s.handleSPA)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/proxy/add", s.handleSPA)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/proxy/edit", s.handleSPA)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/sites", s.handleSPA)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/ssl", s.handleSPA)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/settings", s.handleSPA)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/settings/first-setup", s.handleSPA)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/dns", s.handleSPA)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/security", s.handleSPA)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/cluster", s.handleSPA)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/runners", s.handleSPA)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/git-server", s.handleSPA)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/notifications", s.handleSPA)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/users", s.handleSPA)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/static-sites", s.handleSPA)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/php-sites", s.handleSPA)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/tokens", s.handleSPA)
-	s.mux.HandleFunc(s.config.AdminPrefix+"/ai-security", s.handleSPA)
+	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/dashboard", s.handleSPA)
+	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/mobile", s.handleSPA)
+	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/charts", s.handleSPA)
+	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/proxy", s.handleSPA)
+	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/proxy/add", s.handleSPA)
+	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/proxy/edit", s.handleSPA)
+	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/sites", s.handleSPA)
+	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/ssl", s.handleSPA)
+	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/settings", s.handleSPA)
+	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/settings/first-setup", s.handleSPA)
+	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/dns", s.handleSPA)
+	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/security", s.handleSPA)
+	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/cluster", s.handleSPA)
+	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/runners", s.handleSPA)
+	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/git-server", s.handleSPA)
+	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/notifications", s.handleSPA)
+	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/users", s.handleSPA)
+	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/static-sites", s.handleSPA)
+	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/php-sites", s.handleSPA)
+	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/tokens", s.handleSPA)
+	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/ai-security", s.handleSPA)
 }
 
 func (s *Server) handleFrontendLogo(w http.ResponseWriter, r *http.Request) {
@@ -77,7 +77,7 @@ func (s *Server) handleFrontendAssets(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 移除前缀路径
-	prefix := s.config.AdminPrefix + "/assets/"
+	prefix := s.currentConfig().AdminPrefix + "/assets/"
 	if !strings.HasPrefix(r.URL.Path, prefix) {
 		http.NotFound(w, r)
 		return
@@ -205,10 +205,10 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 	// 动态重写资源路径，将相对路径替换为当前管理面板路径
 	htmlStr := string(htmlContent)
 	// 替换 /assets/ 为当前管理面板路径 + /assets/
-	htmlStr = strings.ReplaceAll(htmlStr, `src="/assets/`, `src="`+s.config.AdminPrefix+`/assets/`)
-	htmlStr = strings.ReplaceAll(htmlStr, `href="/assets/`, `href="`+s.config.AdminPrefix+`/assets/`)
+	htmlStr = strings.ReplaceAll(htmlStr, `src="/assets/`, `src="`+s.currentConfig().AdminPrefix+`/assets/`)
+	htmlStr = strings.ReplaceAll(htmlStr, `href="/assets/`, `href="`+s.currentConfig().AdminPrefix+`/assets/`)
 	// 替换 favicon 路径
-	htmlStr = strings.ReplaceAll(htmlStr, `href="/favicon.ico"`, `href="`+s.config.AdminPrefix+`/favicon.ico"`)
+	htmlStr = strings.ReplaceAll(htmlStr, `href="/favicon.ico"`, `href="`+s.currentConfig().AdminPrefix+`/favicon.ico"`)
 
 	// 设置内容类型
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

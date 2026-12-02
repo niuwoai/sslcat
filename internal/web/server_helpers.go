@@ -56,7 +56,7 @@ func (s *Server) hasValidCertificate(domain string) bool {
 
 // shouldEnableHTTP3ForHost 检查是否应该为指定域名启用 HTTP/3
 func (s *Server) shouldEnableHTTP3ForHost(host string) bool {
-	if !s.config.Server.HTTP3Enabled {
+	if !s.currentConfig().Server.HTTP3Enabled {
 		return s.checkSiteLevelHTTP3Override(host, true)
 	}
 	if s.checkSiteLevelHTTP3Override(host, false) {
@@ -68,7 +68,7 @@ func (s *Server) shouldEnableHTTP3ForHost(host string) bool {
 // checkSiteLevelHTTP3Override 检查站点级 HTTP/3 覆盖配置
 func (s *Server) checkSiteLevelHTTP3Override(host string, lookForEnabled bool) bool {
 	host = strings.ToLower(host)
-	for _, rule := range s.config.Proxy.Rules {
+	for _, rule := range s.currentConfig().Proxy.Rules {
 		if !rule.Enabled {
 			continue
 		}
@@ -84,7 +84,7 @@ func (s *Server) checkSiteLevelHTTP3Override(host string, lookForEnabled bool) b
 			break
 		}
 	}
-	for _, site := range s.config.StaticSites {
+	for _, site := range s.staticSitesSnapshot() {
 		if !site.Enabled {
 			continue
 		}
@@ -100,7 +100,7 @@ func (s *Server) checkSiteLevelHTTP3Override(host string, lookForEnabled bool) b
 			break
 		}
 	}
-	for _, site := range s.config.PHPSites {
+	for _, site := range s.currentConfig().PHPSites {
 		if !site.Enabled {
 			continue
 		}
@@ -159,7 +159,7 @@ func (s *Server) getClientIP(r *http.Request) string {
 		return remoteIP
 	}
 
-	header := strings.ToLower(strings.TrimSpace(s.config.Server.TrustedProxyHeader))
+	header := strings.ToLower(strings.TrimSpace(s.currentConfig().Server.TrustedProxyHeader))
 	switch header {
 	case "", "x-forwarded-for":
 		if ip := s.parseXFF(strings.Join(r.Header.Values("X-Forwarded-For"), ",")); ip != "" {
@@ -205,7 +205,7 @@ func (s *Server) isTrustedProxy(ip string) bool {
 	if parsed == nil {
 		return false
 	}
-	for _, entry := range s.config.Server.TrustedProxies {
+	for _, entry := range s.currentConfig().Server.TrustedProxies {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
 			continue
@@ -326,7 +326,7 @@ func (s *Server) getCurrentUser(r *http.Request) *User {
 	if err == nil {
 		return user
 	}
-	if session.Username == s.config.Admin.Username {
+	if session.Username == s.currentConfig().Admin.Username {
 		return &User{
 			Username: session.Username,
 			Role:     session.Role,
@@ -385,12 +385,12 @@ func (s *Server) getSystemStats() map[string]interface{} {
 
 	ver := strings.TrimPrefix(s.version, "v")
 	return map[string]interface{}{
-		"activeRules":   len(s.config.Proxy.Rules),
-		"cachedProxies": totalRequests,
-		"publicIP":      publicIP,
-		"goVersion":     runtime.Version(),
-		"version":       ver,
-		"ActiveRules":     len(s.config.Proxy.Rules),
+		"activeRules":     len(s.currentConfig().Proxy.Rules),
+		"cachedProxies":   totalRequests,
+		"publicIP":        publicIP,
+		"goVersion":       runtime.Version(),
+		"version":         ver,
+		"ActiveRules":     len(s.currentConfig().Proxy.Rules),
 		"CachedProxies":   getInt64("cached_proxies", 0),
 		"TotalRequests":   totalRequests,
 		"ErrorRate":       getFloat64("error_rate", 0),
@@ -421,7 +421,7 @@ func (s *Server) formatDuration(d time.Duration) string {
 // audit 简单审计：写入 data/audit.log 为 JSON Lines
 func (s *Server) audit(action, detail string) {
 	t := time.Now().Format(time.RFC3339)
-	rec := map[string]string{"time": t, "user": s.config.Admin.Username, "action": action, "detail": detail}
+	rec := map[string]string{"time": t, "user": s.currentConfig().Admin.Username, "action": action, "detail": detail}
 	b, _ := json.Marshal(rec)
 	_ = os.MkdirAll("./data", 0755)
 	if s.auditRotator != nil {
@@ -567,8 +567,8 @@ func (s *Server) findMatchingProxyRule(r *http.Request) *config.ProxyRule {
 	if idx := strings.Index(host, ":"); idx != -1 {
 		host = host[:idx]
 	}
-	for i := range s.config.Proxy.Rules {
-		rule := &s.config.Proxy.Rules[i]
+	for i := range s.currentConfig().Proxy.Rules {
+		rule := &s.currentConfig().Proxy.Rules[i]
 		if !rule.Enabled {
 			continue
 		}
@@ -639,10 +639,9 @@ func (s *Server) getAccessLogConfig(r *http.Request, matchedRule *config.ProxyRu
 		if matchedRule.AccessLogPath != "" {
 			return true, matchedRule.AccessLogPath
 		}
-		return s.config.Server.AccessLogEnabled, ""
+		return s.currentConfig().Server.AccessLogEnabled, ""
 	}
-	for i := range s.config.StaticSites {
-		site := &s.config.StaticSites[i]
+	for _, site := range s.staticSitesSnapshot() {
 		if !site.Enabled {
 			continue
 		}
@@ -655,10 +654,10 @@ func (s *Server) getAccessLogConfig(r *http.Request, matchedRule *config.ProxyRu
 		if site.AccessLogPath != "" {
 			return true, site.AccessLogPath
 		}
-		return s.config.Server.AccessLogEnabled, ""
+		return s.currentConfig().Server.AccessLogEnabled, ""
 	}
-	for i := range s.config.PHPSites {
-		site := &s.config.PHPSites[i]
+	for i := range s.currentConfig().PHPSites {
+		site := &s.currentConfig().PHPSites[i]
 		if !site.Enabled {
 			continue
 		}
@@ -671,9 +670,9 @@ func (s *Server) getAccessLogConfig(r *http.Request, matchedRule *config.ProxyRu
 		if site.AccessLogPath != "" {
 			return true, site.AccessLogPath
 		}
-		return s.config.Server.AccessLogEnabled, ""
+		return s.currentConfig().Server.AccessLogEnabled, ""
 	}
-	return s.config.Server.AccessLogEnabled, ""
+	return s.currentConfig().Server.AccessLogEnabled, ""
 }
 
 func (s *Server) getOrCreateAccessLogger(logPath string) *logger.AccessLogger {
@@ -692,7 +691,7 @@ func (s *Server) getOrCreateAccessLogger(logPath string) *logger.AccessLogger {
 		return al
 	}
 	format := logger.FormatNginx
-	switch strings.ToLower(s.config.Server.AccessLogFormat) {
+	switch strings.ToLower(s.currentConfig().Server.AccessLogFormat) {
 	case "apache":
 		format = logger.FormatApache
 	case "json":
@@ -703,11 +702,11 @@ func (s *Server) getOrCreateAccessLogger(logPath string) *logger.AccessLogger {
 		s.log.Warnf("创建站点访问日志记录器失败 path=%s: %v", logPath, err)
 		return nil
 	}
-	if s.config.Server.AccessLogMaxSize > 0 {
-		newAl.SetMaxSize(s.config.Server.AccessLogMaxSize)
+	if s.currentConfig().Server.AccessLogMaxSize > 0 {
+		newAl.SetMaxSize(s.currentConfig().Server.AccessLogMaxSize)
 	}
-	if s.config.Server.AccessLogMaxFiles > 0 {
-		newAl.SetMaxFiles(s.config.Server.AccessLogMaxFiles)
+	if s.currentConfig().Server.AccessLogMaxFiles > 0 {
+		newAl.SetMaxFiles(s.currentConfig().Server.AccessLogMaxFiles)
 	}
 	s.accessLoggers[logPath] = newAl
 	return newAl

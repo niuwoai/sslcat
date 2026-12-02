@@ -10,17 +10,38 @@ import (
 	"github.com/xurenlu/sslcat/internal/config"
 )
 
+// readConfigSnapshot 返回运行配置的只读深拷贝快照。
+// GET（页面渲染、远程环境探测）在锁外读取一致配置，避免与候选配置发布交错。
+func (s *Server) readConfigSnapshot() *config.Config {
+	s.configEditMu.Lock()
+	defer s.configEditMu.Unlock()
+	snapshot, err := cloneConfigForMutate(s.config)
+	if err != nil {
+		s.log.Warnf("读取配置快照失败: %v", err)
+		return s.config
+	}
+	return snapshot
+}
+
+// currentAdminPrefix 读取管理前缀快照，保持重定向语义的同时避免读到发布中的配置。
+func (s *Server) currentAdminPrefix() string {
+	s.configEditMu.Lock()
+	defer s.configEditMu.Unlock()
+	return s.config.AdminPrefix
+}
+
 // PHP 站点管理页面
 func (s *Server) handlePHPSites(w http.ResponseWriter, r *http.Request) {
 	if !s.checkAuth(w, r) {
 		return
 	}
 
-	// 检测远程环境状态
-	remoteDetector := NewPHPRemoteDetector(s.config)
+	// 检测远程环境状态：先取只读配置快照，逐个探测（不在锁内做 I/O）
+	cfgSnapshot := s.readConfigSnapshot()
+	remoteDetector := NewPHPRemoteDetector(cfgSnapshot)
 	siteStatuses := make(map[string]interface{})
 
-	for _, site := range s.config.PHPSites {
+	for _, site := range cfgSnapshot.PHPSites {
 		status, err := remoteDetector.GetRemoteEnvironmentStatus(site.Domain)
 		if err != nil {
 			s.log.Errorf("检测远程环境状态失败 %s: %v", site.Domain, err)
@@ -60,19 +81,33 @@ func (s *Server) handlePHPSitesAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 在独立候选配置上编辑，保存成功后才发布到运行配置
+	candidate, err := s.lockConfigForMutate()
+	if err != nil {
+		s.log.Errorf("failed to clone config: %v", err)
+		http.Redirect(w, r, s.currentAdminPrefix()+"/php-sites", http.StatusFound)
+		return
+	}
+
 	updated := false
-	for i := range s.config.PHPSites {
-		if strings.EqualFold(s.config.PHPSites[i].Domain, domain) {
-			s.config.PHPSites[i].Root = root
-			s.config.PHPSites[i].Index = index
-			s.config.PHPSites[i].FCGIAddr = fcgi
-			s.config.PHPSites[i].Enabled = true
+	for i := range candidate.PHPSites {
+		if strings.EqualFold(candidate.PHPSites[i].Domain, domain) {
+			candidate.PHPSites[i].Root = root
+			candidate.PHPSites[i].Index = index
+			candidate.PHPSites[i].FCGIAddr = fcgi
+			candidate.PHPSites[i].Enabled = true
 			updated = true
 			break
 		}
 	}
 	if !updated {
-		s.config.PHPSites = append(s.config.PHPSites, config.PHPSite{Domain: domain, Root: root, Index: index, Enabled: true, FCGIAddr: fcgi})
+		candidate.PHPSites = append(candidate.PHPSites, config.PHPSite{Domain: domain, Root: root, Index: index, Enabled: true, FCGIAddr: fcgi})
+	}
+
+	if err := s.saveAndPublishConfigLocked(candidate); err != nil {
+		s.log.Errorf("failed to save config: %v", err)
+		http.Redirect(w, r, s.currentAdminPrefix()+"/php-sites", http.StatusFound)
+		return
 	}
 
 	// 异步允许域名触发证书申请（若启用 ACME），避免阻塞 HTTP 响应
@@ -81,8 +116,7 @@ func (s *Server) handlePHPSitesAdd(w http.ResponseWriter, r *http.Request) {
 			_ = s.sslManager.EnsureDomainCert(d)
 		}(domain)
 	}
-	_ = s.config.Save(s.config.ConfigFile)
-	http.Redirect(w, r, s.config.AdminPrefix+"/php-sites", http.StatusFound)
+	http.Redirect(w, r, s.currentAdminPrefix()+"/php-sites", http.StatusFound)
 }
 
 func (s *Server) handlePHPSitesDelete(w http.ResponseWriter, r *http.Request) {
@@ -94,15 +128,28 @@ func (s *Server) handlePHPSitesDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	domain := strings.ToLower(strings.TrimSpace(r.FormValue("domain")))
+
+	// 在独立候选配置上编辑，保存成功后才发布到运行配置
+	candidate, err := s.lockConfigForMutate()
+	if err != nil {
+		s.log.Errorf("failed to clone config: %v", err)
+		http.Redirect(w, r, s.currentAdminPrefix()+"/php-sites", http.StatusFound)
+		return
+	}
+
 	var out []config.PHPSite
-	for _, ss := range s.config.PHPSites {
+	for _, ss := range candidate.PHPSites {
 		if !strings.EqualFold(ss.Domain, domain) {
 			out = append(out, ss)
 		}
 	}
-	s.config.PHPSites = out
-	_ = s.config.Save(s.config.ConfigFile)
-	http.Redirect(w, r, s.config.AdminPrefix+"/php-sites", http.StatusFound)
+	candidate.PHPSites = out
+
+	// 与原行为一致：页面始终重定向，保存失败只记录日志且不发布候选
+	if err := s.saveAndPublishConfigLocked(candidate); err != nil {
+		s.log.Errorf("failed to save config: %v", err)
+	}
+	http.Redirect(w, r, s.currentAdminPrefix()+"/php-sites", http.StatusFound)
 }
 
 // 在代理前尝试处理 PHP
@@ -123,7 +170,7 @@ func (s *Server) handlePHPRemoteStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	remoteDetector := NewPHPRemoteDetector(s.config)
+	remoteDetector := NewPHPRemoteDetector(s.readConfigSnapshot())
 	status, err := remoteDetector.GetRemoteEnvironmentStatus(domain)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -146,7 +193,7 @@ func (s *Server) handlePHPRemoteGuide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	remoteDetector := NewPHPRemoteDetector(s.config)
+	remoteDetector := NewPHPRemoteDetector(s.readConfigSnapshot())
 	guide, err := remoteDetector.GenerateRemoteSetupGuide(domain)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -169,7 +216,7 @@ func (s *Server) handlePHPRemoteCapabilities(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	remoteDetector := NewPHPRemoteDetector(s.config)
+	remoteDetector := NewPHPRemoteDetector(s.readConfigSnapshot())
 	capabilities, err := remoteDetector.CheckRemoteCapabilities(domain)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)

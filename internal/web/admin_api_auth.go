@@ -25,7 +25,7 @@ var publicAdminAPIPaths = map[string]bool{
 // 面板页面与静态资源刻意不在此层拦截：SPA 自行处理登录态跳转，若在这里挡住
 // 登录页的脚本与样式，管理员将无法进入登录页。返回 false 表示响应已写出。
 func (s *Server) adminAPIAuthGuard(w http.ResponseWriter, r *http.Request) bool {
-	adminPrefix := s.config.AdminPrefix
+	adminPrefix := s.currentConfig().AdminPrefix
 	if !strings.HasPrefix(r.URL.Path, adminPrefix+"/api/") {
 		return true
 	}

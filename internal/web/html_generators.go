@@ -688,9 +688,9 @@ func (s *Server) generateSecurityManagementHTML(data map[string]interface{}) str
 </html>`,
 		s.generateSidebar(data["AdminPrefix"].(string), "security"),
 		data["AdminPrefix"].(string),
-		map[bool]string{true: "checked"}[s.config.Security.EnableCaptcha],
-		s.config.Security.MinFormMs,
-		map[bool]string{true: "checked"}[s.config.Security.EnableDDOS],
+		map[bool]string{true: "checked"}[s.currentConfig().Security.EnableCaptcha],
+		s.currentConfig().Security.MinFormMs,
+		map[bool]string{true: "checked"}[s.currentConfig().Security.EnableDDOS],
 		ddosStatus,
 		blockedClients,
 		totalAttacks,
@@ -1080,18 +1080,18 @@ func (s *Server) generateSettingsHTML(data map[string]interface{}) string {
 		adminUserLabel,
 		s.getConfigAdminUsername(data),
 		adminPassLabel,
-		map[bool]string{true: "bg-success", false: "bg-secondary"}[s.config.Admin.EnableTOTP],
-		map[bool]string{true: "已启用", false: "未启用"}[s.config.Admin.EnableTOTP],
+		map[bool]string{true: "bg-success", false: "bg-secondary"}[s.currentConfig().Admin.EnableTOTP],
+		map[bool]string{true: "已启用", false: "未启用"}[s.currentConfig().Admin.EnableTOTP],
 		data["AdminPrefix"].(string),
-		map[bool]string{true: "管理TOTP", false: "设置TOTP"}[s.config.Admin.EnableTOTP],
+		map[bool]string{true: "管理TOTP", false: "设置TOTP"}[s.currentConfig().Admin.EnableTOTP],
 		s.getConfigSSLEmail(data),
 		s.getConfigSSLDisableSelfSigned(data),
-		map[bool]string{true: "selected"}[s.config.Proxy.UnmatchedBehavior == "503"],
-		map[bool]string{true: "selected"}[s.config.Proxy.UnmatchedBehavior == "502"],
-		map[bool]string{true: "selected"}[s.config.Proxy.UnmatchedBehavior == "404"],
-		map[bool]string{true: "selected"}[s.config.Proxy.UnmatchedBehavior == "302"],
-		map[bool]string{true: "selected"}[s.config.Proxy.UnmatchedBehavior == "blank"],
-		s.config.Proxy.UnmatchedRedirectURL,
+		map[bool]string{true: "selected"}[s.currentConfig().Proxy.UnmatchedBehavior == "503"],
+		map[bool]string{true: "selected"}[s.currentConfig().Proxy.UnmatchedBehavior == "502"],
+		map[bool]string{true: "selected"}[s.currentConfig().Proxy.UnmatchedBehavior == "404"],
+		map[bool]string{true: "selected"}[s.currentConfig().Proxy.UnmatchedBehavior == "302"],
+		map[bool]string{true: "selected"}[s.currentConfig().Proxy.UnmatchedBehavior == "blank"],
+		s.currentConfig().Proxy.UnmatchedRedirectURL,
 		saveBtn,
 		data["AdminPrefix"].(string),
 		data["AdminPrefix"].(string), exportBtn,
@@ -1154,14 +1154,14 @@ func (s *Server) getConfigAdminUsername(data map[string]interface{}) string {
 	if username, ok := data["AdminUsername"].(string); ok {
 		return username
 	}
-	return s.config.Admin.Username
+	return s.currentConfig().Admin.Username
 }
 
 func (s *Server) getConfigSSLEmail(data map[string]interface{}) string {
 	if email, ok := data["SSLEmail"].(string); ok {
 		return email
 	}
-	return s.config.SSL.Email
+	return s.currentConfig().SSL.Email
 }
 
 func (s *Server) getConfigSSLDisableSelfSigned(data map[string]interface{}) string {
@@ -1180,8 +1180,8 @@ func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := map[string]interface{}{
-		"AdminPrefix":    s.config.AdminPrefix,
-		"GitEnabled":     s.config.Runners.Git.Enabled,
+		"AdminPrefix":    s.currentConfig().AdminPrefix,
+		"GitEnabled":     s.currentConfig().Runners.Git.Enabled,
 		"CreateAppTitle": s.translator.T("git_deploy_server.create_app_title"),
 		"ReturnText":     s.translator.T("git_deploy_server.return"),
 	}
@@ -1201,8 +1201,8 @@ func (s *Server) handleServerConfig(w http.ResponseWriter, r *http.Request) {
 	serverConfig := s.gitServer.GetServerConfig()
 
 	data := map[string]interface{}{
-		"AdminPrefix":       s.config.AdminPrefix,
-		"GitEnabled":        s.config.Runners.Git.Enabled,
+		"AdminPrefix":       s.currentConfig().AdminPrefix,
+		"GitEnabled":        s.currentConfig().Runners.Git.Enabled,
 		"ServerConfig":      serverConfig,
 		"DomainSuffix":      serverConfig.DomainSuffix,
 		"ServerConfigTitle": s.translator.T("git_deploy_server.server_config_title"),
@@ -1210,7 +1210,7 @@ func (s *Server) handleServerConfig(w http.ResponseWriter, r *http.Request) {
 		"PortRange":         serverConfig.PortRange,
 		"WelcomeMessage":    serverConfig.WelcomeMessage,
 		"AutoSSL":           serverConfig.AutoSSL,
-		"SSLEmail":          s.config.SSL.Email, // 使用系统配置中的SSL邮箱
+		"SSLEmail":          s.currentConfig().SSL.Email, // 使用系统配置中的SSL邮箱
 		"AutoDomain":        serverConfig.AutoDomain,
 		"DefaultStrategy":   serverConfig.DefaultStrategy,
 	}

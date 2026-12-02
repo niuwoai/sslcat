@@ -25,10 +25,15 @@ func (s *Server) handleAPIImageOptConfig(w http.ResponseWriter, r *http.Request)
 
 // handleGetImageOptConfig 获取图片优化配置
 func (s *Server) handleGetImageOptConfig(w http.ResponseWriter, r *http.Request) {
+	// 与配置发布互斥：读锁内取快照，避免读到发布过程中的中间状态
+	s.configEditMu.Lock()
+	imageConfig := s.config.ImageOptimization
+	s.configEditMu.Unlock()
+
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"success": true,
-		"config":  s.config.ImageOptimization,
+		"config":  imageConfig,
 	})
 }
 
@@ -43,32 +48,39 @@ func (s *Server) handleUpdateImageOptConfig(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// 更新配置
-	s.config.ImageOptimization.Enabled = req.Config.Enabled
-	s.config.ImageOptimization.AutoWebP = req.Config.AutoWebP
-	s.config.ImageOptimization.WebPQuality = req.Config.WebPQuality
-	s.config.ImageOptimization.JPEGQuality = req.Config.JPEGQuality
-	s.config.ImageOptimization.PNGLevel = req.Config.PNGLevel
-	s.config.ImageOptimization.StripMetadata = req.Config.StripMetadata
-	s.config.ImageOptimization.AllowResize = req.Config.AllowResize
-	s.config.ImageOptimization.MaxWidth = req.Config.MaxWidth
-	s.config.ImageOptimization.MaxHeight = req.Config.MaxHeight
-	s.config.ImageOptimization.AllowedSizes = req.Config.AllowedSizes
-	s.config.ImageOptimization.CacheEnabled = req.Config.CacheEnabled
-	s.config.ImageOptimization.CacheTTL = req.Config.CacheTTL
-	s.config.ImageOptimization.MaxCacheSize = req.Config.MaxCacheSize
-	s.config.ImageOptimization.IncludePatterns = req.Config.IncludePatterns
-	s.config.ImageOptimization.ExcludePatterns = req.Config.ExcludePatterns
+	// 在独立候选配置上编辑，保存成功后才发布到运行配置
+	candidate, err := s.lockConfigForMutate()
+	if err != nil {
+		s.log.Errorf("Failed to clone config: %v", err)
+		http.Error(w, "Failed to save config", http.StatusInternalServerError)
+		return
+	}
 
-	// 更新优化器配置
-	s.imageOptimizer.UpdateConfig(&req.Config)
+	candidate.ImageOptimization.Enabled = req.Config.Enabled
+	candidate.ImageOptimization.AutoWebP = req.Config.AutoWebP
+	candidate.ImageOptimization.WebPQuality = req.Config.WebPQuality
+	candidate.ImageOptimization.JPEGQuality = req.Config.JPEGQuality
+	candidate.ImageOptimization.PNGLevel = req.Config.PNGLevel
+	candidate.ImageOptimization.StripMetadata = req.Config.StripMetadata
+	candidate.ImageOptimization.AllowResize = req.Config.AllowResize
+	candidate.ImageOptimization.MaxWidth = req.Config.MaxWidth
+	candidate.ImageOptimization.MaxHeight = req.Config.MaxHeight
+	candidate.ImageOptimization.AllowedSizes = req.Config.AllowedSizes
+	candidate.ImageOptimization.CacheEnabled = req.Config.CacheEnabled
+	candidate.ImageOptimization.CacheTTL = req.Config.CacheTTL
+	candidate.ImageOptimization.MaxCacheSize = req.Config.MaxCacheSize
+	candidate.ImageOptimization.IncludePatterns = req.Config.IncludePatterns
+	candidate.ImageOptimization.ExcludePatterns = req.Config.ExcludePatterns
 
-	// 保存配置到文件
-	if err := s.config.Save(s.config.ConfigFile); err != nil {
+	// 保存配置到文件：失败时不发布候选，也不改动运行中的优化器
+	if err := s.saveAndPublishConfigLocked(candidate); err != nil {
 		s.log.Errorf("Failed to save config: %v", err)
 		http.Error(w, "Failed to save config", http.StatusInternalServerError)
 		return
 	}
+
+	// 更新优化器配置（仅在保存成功后执行，保持原有运行副作用）
+	s.imageOptimizer.UpdateConfig(&req.Config)
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
@@ -116,4 +128,3 @@ func (s *Server) handleAPIImageOptCacheClear(w http.ResponseWriter, r *http.Requ
 		"message": "图片缓存已清空",
 	})
 }
-

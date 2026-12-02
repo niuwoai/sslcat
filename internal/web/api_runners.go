@@ -1214,7 +1214,7 @@ func (s *Server) handleRunners(w http.ResponseWriter, r *http.Request) {
 	dockerTasks := make([]interface{}, 0)
 
 	data := map[string]interface{}{
-		"AdminPrefix":   s.config.AdminPrefix,
+		"AdminPrefix":   s.currentConfig().AdminPrefix,
 		"DockerTasks":   dockerTasks,
 		"DockerEnabled": false, // Docker功能已移除
 	}
@@ -1238,9 +1238,9 @@ func (s *Server) handleGitServer(w http.ResponseWriter, r *http.Request) {
 	gitApps := s.gitServer.ListApps()
 
 	data := map[string]interface{}{
-		"AdminPrefix":         s.config.AdminPrefix,
+		"AdminPrefix":         s.currentConfig().AdminPrefix,
 		"GitApps":             gitApps,
-		"GitEnabled":          s.config.Runners.Git.Enabled,
+		"GitEnabled":          s.currentConfig().Runners.Git.Enabled,
 		"Title":               s.translator.T("git_deploy_server.title"),
 		"FunctionDescription": s.translator.T("git_deploy_server.function_description"),
 		"Description":         s.translator.T("git_deploy_server.description"),

@@ -16,7 +16,7 @@ func (s *Server) handleAPIConfigBotAPIPrefix(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	prefix := s.config.BotAPIPrefix
+	prefix := s.currentConfig().BotAPIPrefix
 	if prefix == "" {
 		prefix = "/bot-api" // 兼容旧配置
 	}

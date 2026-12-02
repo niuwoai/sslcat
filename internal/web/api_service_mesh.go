@@ -110,7 +110,7 @@ func (s *Server) handleServiceMeshUpdateConfig(w http.ResponseWriter, r *http.Re
 		s.proxyManager.SetServiceMeshManager(proxy.NewServiceMeshManager(
 			config,
 			s.proxyManager,
-			s.config,
+			s.currentConfig(),
 		))
 	} else if currentManager != nil && !req.Enabled {
 		// 禁用 Service Mesh

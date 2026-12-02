@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sirupsen/logrus"
+	"github.com/xurenlu/sslcat/internal/config"
 	"github.com/xurenlu/sslcat/internal/waf"
 )
 
@@ -201,13 +202,14 @@ func (s *Server) handleAPIWAFConfig(w http.ResponseWriter, r *http.Request) {
 
 	// 更新WAF启用状态
 	if req.Enabled != nil {
-		s.wafEngine.Engine.SetEnabled(*req.Enabled)
+		enabled := *req.Enabled
 
-		// 同时更新配置文件中的设置
-		s.config.Security.EnableWAF = *req.Enabled
-
-		// 保存配置（使用当前配置文件路径）
-		if err := s.config.Save(s.config.ConfigFile); err != nil {
+		// 事务：先保存候选配置，成功后才发布并同步引擎；
+		// 保存失败时内存配置与引擎状态都保持原样（引擎切换无法回滚，放在保存之后）。
+		if err := s.applyConfigEditLocked(func(candidate *config.Config) error {
+			candidate.Security.EnableWAF = enabled
+			return nil
+		}); err != nil {
 			s.log.WithFields(logrus.Fields{
 				"error": err,
 			}).Error("Failed to save WAF config")
@@ -215,8 +217,10 @@ func (s *Server) handleAPIWAFConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		s.wafEngine.Engine.SetEnabled(enabled)
+
 		s.log.WithFields(logrus.Fields{
-			"enabled": *req.Enabled,
+			"enabled": enabled,
 		}).Info("WAF configuration updated")
 	}
 

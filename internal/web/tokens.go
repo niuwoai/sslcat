@@ -21,7 +21,7 @@ func (s *Server) handleTokensPage(w http.ResponseWriter, r *http.Request) {
 		escapedToken := html.EscapeString(t.Token)
 		escapedRole := html.EscapeString(string(t.Role))
 		escapedTime := html.EscapeString(t.CreatedAt.Format("2006-01-02 15:04:05"))
-		escapedAdminPrefix := html.EscapeString(s.config.AdminPrefix)
+		escapedAdminPrefix := html.EscapeString(s.currentConfig().AdminPrefix)
 
 		rows.WriteString(fmt.Sprintf(`<tr><td>%s</td><td>%s</td><td>%s</td><td>
 			<a class="btn btn-sm btn-outline-danger" href="%s/tokens/delete?token=%s" onclick="return confirm('确认删除该Token?')">删除</a>
@@ -45,7 +45,7 @@ func (s *Server) handleTokensPage(w http.ResponseWriter, r *http.Request) {
 			<tbody>%s</tbody></table>
 		</div></div>
 	</main></div></div></body></html>`,
-		s.generateSidebar(s.config.AdminPrefix, "tokens"), s.config.AdminPrefix, rows.String())
+		s.generateSidebar(s.currentConfig().AdminPrefix, "tokens"), s.currentConfig().AdminPrefix, rows.String())
 	w.Write([]byte(html))
 }
 
@@ -69,7 +69,7 @@ func (s *Server) handleTokenGeneratePage(w http.ResponseWriter, r *http.Request)
 			</div>
 			<button class="btn btn-primary" type="submit">生成</button>
 			<a class="btn btn-secondary" href="%s/tokens">返回</a>
-		</form></div></body></html>`, s.config.AdminPrefix)
+		</form></div></body></html>`, s.currentConfig().AdminPrefix)
 		return
 	}
 	if r.Method == "POST" {
@@ -80,7 +80,7 @@ func (s *Server) handleTokenGeneratePage(w http.ResponseWriter, r *http.Request)
 				http.Error(w, "生成Token失败: "+err.Error(), http.StatusInternalServerError)
 				return
 			}
-			http.Redirect(w, r, s.config.AdminPrefix+"/tokens", http.StatusFound)
+			http.Redirect(w, r, s.currentConfig().AdminPrefix+"/tokens", http.StatusFound)
 			return
 		}
 		http.Error(w, "role无效", http.StatusBadRequest)
@@ -99,5 +99,5 @@ func (s *Server) handleTokenDeleteAction(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	_ = s.tokenStore.Delete(t)
-	http.Redirect(w, r, s.config.AdminPrefix+"/tokens", http.StatusFound)
+	http.Redirect(w, r, s.currentConfig().AdminPrefix+"/tokens", http.StatusFound)
 }

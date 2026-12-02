@@ -457,7 +457,7 @@ func (s *Server) handleAPIConfigVersionCompareCurrent(w http.ResponseWriter, r *
 	}
 
 	// 读取当前配置文件
-	currentConfig, err := config.Load(s.config.ConfigFile)
+	currentConfig, err := config.Load(s.currentConfig().ConfigFile)
 	if err != nil {
 		json.NewEncoder(w).Encode(map[string]string{"error": fmt.Sprintf("Failed to load current config: %v", err)})
 		return

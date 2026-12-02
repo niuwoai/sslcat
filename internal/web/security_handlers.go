@@ -6,8 +6,26 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/xurenlu/sslcat/internal/config"
 	"github.com/xurenlu/sslcat/internal/i18n"
 )
+
+// publishSensitiveConfigLocked 在候选配置保存成功后发布它，并让运行组件跟随新配置。
+// 调用方必须持有 s.configEditMu；保存失败时不得调用。
+func (s *Server) publishSensitiveConfigLocked(candidate *config.Config) {
+	if candidate == nil {
+		return
+	}
+	s.updateConfigLocked(candidate)
+
+	if s.notificationIntegrator != nil {
+		s.notificationIntegrator.ReloadFromConfig(candidate.Notification)
+	}
+	if s.ddosProtector != nil {
+		s.ddosProtector.SetOutdatedBrowserEnabled(candidate.Security.OutdatedBrowser.Enabled)
+	}
+	s.syncSecurityManagerConfig()
+}
 
 // 安全设置
 
@@ -28,9 +46,9 @@ func (s *Server) handleSecurity(w http.ResponseWriter, r *http.Request) {
 	}
 
 	data := map[string]interface{}{
-		"AdminPrefix":    s.config.AdminPrefix,
+		"AdminPrefix":    s.currentConfig().AdminPrefix,
 		"BlockedIPs":     blockedIPs,
-		"SecurityConfig": s.config.Security,
+		"SecurityConfig": s.currentConfig().Security,
 		"DDOSStats":      ddosStats,
 	}
 
@@ -62,7 +80,7 @@ func (s *Server) handleUnblock(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 重定向回安全设置页面
-	http.Redirect(w, r, s.config.AdminPrefix+"/security", http.StatusFound)
+	http.Redirect(w, r, s.currentConfig().AdminPrefix+"/security", http.StatusFound)
 }
 
 // handleSecuritySave 保存安全设置
@@ -75,21 +93,38 @@ func (s *Server) handleSecuritySave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 整个编辑事务在锁内完成：克隆当前配置为候选，改副本，保存成功后才发布。
+	s.configEditMu.Lock()
+	defer s.configEditMu.Unlock()
+
+	candidate, err := cloneConfigForMutate(s.config)
+	if err != nil {
+		s.log.Errorf("克隆安全配置失败: %v", err)
+		http.Error(w, "failed to load configuration", http.StatusInternalServerError)
+		return
+	}
+
 	// 人机验证开关
-	s.config.Security.EnableCaptcha = r.FormValue("enable_captcha") == "on"
+	candidate.Security.EnableCaptcha = r.FormValue("enable_captcha") == "on"
 	if minMs := strings.TrimSpace(r.FormValue("min_form_ms")); minMs != "" {
 		if v, err := strconv.Atoi(minMs); err == nil && v >= 0 && v <= 10000 {
-			s.config.Security.MinFormMs = v
+			candidate.Security.MinFormMs = v
 		}
 	}
 
 	// DDoS 防护开关
-	s.config.Security.EnableDDOS = r.FormValue("enable_ddos") == "on"
+	candidate.Security.EnableDDOS = r.FormValue("enable_ddos") == "on"
 
-	// 保存配置
-	_ = s.config.Save(s.config.ConfigFile)
+	// 保存配置：失败时保留旧配置，不发布候选
+	if err := candidate.Save(candidate.ConfigFile); err != nil {
+		s.log.Errorf("保存安全设置失败: %v", err)
+		http.Error(w, "failed to save configuration", http.StatusInternalServerError)
+		return
+	}
 
-	http.Redirect(w, r, s.config.AdminPrefix+"/security", http.StatusFound)
+	s.publishSensitiveConfigLocked(candidate)
+
+	http.Redirect(w, r, s.currentConfig().AdminPrefix+"/security", http.StatusFound)
 }
 
 // detectLanguage 检测用户语言偏好

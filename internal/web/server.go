@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/xurenlu/sslcat/internal/ai"
@@ -44,12 +45,20 @@ import (
 
 // Server Web服务器
 type Server struct {
-	config           *config.Config
+	config        *config.Config
+	configEditMu  sync.Mutex
+	runtimeConfig atomic.Pointer[config.Config]
+	// 静态站点配置同步见 api_sites.go：
+	// staticSitesMu 串行化所有静态站点写入口与发布，
+	// staticSites 保存不可变快照，供请求路径无锁读取。
+	staticSitesMu    sync.Mutex
+	staticSites      atomic.Pointer[[]config.StaticSite]
 	proxyManager     *proxy.Manager
 	securityManager  *security.Manager
 	sslManager       *ssl.Manager
 	notifier         *notify.Notifier
 	translator       *i18n.Translator
+	muxMu            sync.RWMutex
 	mux              *http.ServeMux
 	log              *logrus.Entry
 	startTime        time.Time
@@ -342,6 +351,7 @@ func NewServer(cfg *config.Config, proxyMgr *proxy.Manager, secMgr *security.Man
 		}),
 		http2Enabled: cfg.Server.HTTP2Enabled, // 初始化 HTTP/2 状态
 	}
+	server.runtimeConfig.Store(cfg)
 
 	// 初始化 TokenStore
 	server.tokenStore = security.NewTokenStore("./data/tokens.json")
@@ -526,6 +536,10 @@ func NewServer(cfg *config.Config, proxyMgr *proxy.Manager, secMgr *security.Man
 
 	// 初始化静态文件处理器
 	server.staticHandler = NewStaticFileHandler(cfg)
+	// 静态文件处理器通过快照读取静态站点配置，热重载后自动使用新配置
+	server.staticHandler.SetStaticSitesProvider(server.staticSitesSnapshot)
+	// 初始化静态站点请求快照
+	server.publishStaticSites(cfg.StaticSites)
 
 	// 初始化 AI 安全分析器（如果启用）
 	if cfg.AISecurity.Enabled && cfg.AISecurity.APIKey != "" {
@@ -1157,7 +1171,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 注意：客户端只有在前端能直达本进程的 UDP 443 时才能建立 QUIC 连接；
 	// 若 SSLcat 前置有反向代理/负载均衡，需确保 UDP 443 已转发到本进程，否则会出现
 	// “Alt-Svc 有返回但 QUIC 连接无法建立”，详见 docs/*/features/http3-troubleshooting.md
-	if r.TLS != nil && s.config.Server.HTTP3Enabled {
+	if r.TLS != nil && s.currentConfig().Server.HTTP3Enabled {
 		// 检查站点级 HTTP/3 配置
 		host := r.Host
 		if idx := strings.Index(host, ":"); idx != -1 {
@@ -1222,7 +1236,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// 根据转发规则记录 Prometheus 指标（减少 CPU 占用）
 		if enableMetrics {
 			domain := r.Host
-			if !strings.HasPrefix(r.URL.Path, s.config.AdminPrefix) {
+			if !strings.HasPrefix(r.URL.Path, s.currentConfig().AdminPrefix) {
 				s.prometheusMetrics.RecordHTTPRequest(
 					domain,
 					r.Method,
@@ -1266,7 +1280,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// 记录 API 性能数据（仅针对 API 路径）
 		if s.apiPerformanceCollector != nil && s.apiPerformanceCollector.IsEnabled() {
 			// 只记录 /api/ 开头的请求
-			if strings.HasPrefix(r.URL.Path, s.config.AdminPrefix+"/api/") {
+			if strings.HasPrefix(r.URL.Path, s.currentConfig().AdminPrefix+"/api/") {
 				apiPath := statistics.BuildAPIPatternKey(r.Host, r.URL.Path)
 
 				// 获取响应 body 摘要（仅失败请求）
@@ -1289,7 +1303,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	// 只在调试模式下记录详细日志
-	if s.config.Server.Debug {
+	if s.currentConfig().Server.Debug {
 		s.log.Debugf("=== ServeHTTP: %s %s from %s ===", r.Method, r.URL.Path, s.getClientIP(r))
 	}
 	// 临时禁用 IP 重定向功能，允许通过 IP 地址访问管理面板
@@ -1306,7 +1320,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			isLocalhost := hostOnly == "127.0.0.1" || hostOnly == "::1" || hostOnly == "localhost"
 
 			// 仅当访问管理面板路径时才重定向（但排除 localhost）
-			if !isLocalhost && s.leRedirectHost != "" && strings.HasPrefix(r.URL.Path, s.config.AdminPrefix) {
+			if !isLocalhost && s.leRedirectHost != "" && strings.HasPrefix(r.URL.Path, s.currentConfig().AdminPrefix) {
 				target := "https://" + s.leRedirectHost + r.RequestURI
 				http.Redirect(wrappedWriter, r, target, http.StatusMovedPermanently)
 				return
@@ -1362,7 +1376,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// 已登录的管理员跳过 WAF 检查，避免误判（如前端代码中包含的 git push 等命令）
 		// 直接继续处理请求
 	} else {
-		wafEnabled := s.config.Security.EnableWAF
+		wafEnabled := s.currentConfig().Security.EnableWAF
 		// 检查是否有域名级别的 WAF 配置
 		if rule := s.proxyManager.FindRuleByDomain(r.Host); rule != nil && rule.WAFEnabled != nil {
 			wafEnabled = *rule.WAFEnabled
@@ -1439,7 +1453,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// DDoS 防护检测（开启时才生效，但跳过管理面板登录）
-	if s.config.Security.EnableDDOS && s.ddosProtector != nil && !strings.HasPrefix(r.URL.Path, s.config.AdminPrefix+"/login") {
+	if s.currentConfig().Security.EnableDDOS && s.ddosProtector != nil && !strings.HasPrefix(r.URL.Path, s.currentConfig().AdminPrefix+"/login") {
 		if blocked, reason := s.ddosProtector.CheckRequest(r); blocked {
 			s.log.Warnf("DDoS protection blocked request from %s: %s", s.getClientIP(r), reason)
 			http.Error(wrappedWriter, "Request blocked by DDoS protection", http.StatusTooManyRequests)
@@ -1448,7 +1462,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 机器人检测（跳过管理面板和验证接口）
-	if s.botDetector != nil && !strings.HasPrefix(r.URL.Path, s.config.AdminPrefix) && !strings.HasPrefix(r.URL.Path, "/bot-challenge") {
+	if s.botDetector != nil && !strings.HasPrefix(r.URL.Path, s.currentConfig().AdminPrefix) && !strings.HasPrefix(r.URL.Path, "/bot-challenge") {
 		// 获取域名对应的代理规则
 		host := r.Host
 		if idx := strings.Index(host, ":"); idx != -1 {
@@ -1503,12 +1517,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 处理请求
 	s.log.Debugf("Routing to mux for: %s %s", r.Method, r.URL.Path)
 
-	// 应用统计中间件
+	// 路由重建时取已发布的 mux；请求处理不占用路由锁。
+	s.muxMu.RLock()
+	mux := s.mux
+	s.muxMu.RUnlock()
 	if s.statisticsAPI != nil {
-		handler := s.statisticsAPI.RecordMiddleware(s.mux)
+		handler := s.statisticsAPI.RecordMiddleware(mux)
 		handler.ServeHTTP(wrappedWriter, r)
 	} else {
-		s.mux.ServeHTTP(wrappedWriter, r)
+		mux.ServeHTTP(wrappedWriter, r)
 	}
 }
 

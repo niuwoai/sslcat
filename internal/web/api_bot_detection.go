@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -82,8 +83,8 @@ func (s *Server) handleGetBotDetectionConfig(w http.ResponseWriter, r *http.Requ
 // handleUpdateBotDetectionConfig 更新机器人检测配置
 func (s *Server) handleUpdateBotDetectionConfig(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Domain  string                      `json:"domain"`
-		Enabled bool                        `json:"enabled"`
+		Domain  string                     `json:"domain"`
+		Enabled bool                       `json:"enabled"`
 		Config  *config.BotDetectionConfig `json:"config"`
 	}
 
@@ -97,19 +98,21 @@ func (s *Server) handleUpdateBotDetectionConfig(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	// 获取代理规则
-	rule := s.proxyManager.GetProxyConfig(req.Domain)
-	if rule == nil {
+	ruleNotFound := errors.New("bot detection rule not found")
+	err := s.applyConfigEditLocked(func(candidate *config.Config) error {
+		rule := candidate.GetProxyRule(req.Domain)
+		if rule == nil {
+			return ruleNotFound
+		}
+		rule.BotDetectionEnabled = req.Enabled
+		rule.BotDetectionConfig = req.Config
+		return nil
+	})
+	if errors.Is(err, ruleNotFound) {
 		writeErrorJSON(w, "Domain not found", http.StatusNotFound)
 		return
 	}
-
-	// 更新配置
-	rule.BotDetectionEnabled = req.Enabled
-	rule.BotDetectionConfig = req.Config
-
-	// 保存配置到文件
-	if err := s.config.Save(s.config.ConfigFile); err != nil {
+	if err != nil {
 		s.log.WithError(err).Error("Failed to save bot detection config")
 		writeErrorJSON(w, "Failed to save config", http.StatusInternalServerError)
 		return
@@ -257,4 +260,3 @@ func (s *Server) handleAPIBotDetectionLogs(w http.ResponseWriter, r *http.Reques
 		"limit":   limit,
 	})
 }
-

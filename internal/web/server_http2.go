@@ -77,7 +77,7 @@ func (s *Server) GetHTTP2Status() map[string]interface{} {
 
 	status := map[string]interface{}{
 		"enabled":        s.http2Enabled,
-		"config_enabled": s.config.Server.HTTP2Enabled,
+		"config_enabled": s.currentConfig().Server.HTTP2Enabled,
 	}
 
 	if !s.http2Enabled && !s.http2DisableUntil.IsZero() {

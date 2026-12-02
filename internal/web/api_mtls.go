@@ -355,7 +355,7 @@ func (s *Server) handlemTLSWhitelistDelete(w http.ResponseWriter, r *http.Reques
 	// 从 URL 路径中提取序列号
 	// URL 格式: /api/mtls/whitelist/{serial}
 	path := r.URL.Path
-	prefix := s.config.AdminPrefix + "/api/mtls/whitelist/"
+	prefix := s.currentConfig().AdminPrefix + "/api/mtls/whitelist/"
 	if !strings.HasPrefix(path, prefix) {
 		http.Error(w, "Invalid URL", http.StatusBadRequest)
 		return

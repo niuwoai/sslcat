@@ -260,13 +260,13 @@ sslcat_config_enabled{feature="image_optimization"} %d
 			}
 			return float64(imgOptOptimized) / float64(imgOptTotal)
 		}(),
-		map[bool]int{true: 1, false: 0}[s.config.Security.EnableCaptcha],
+		map[bool]int{true: 1, false: 0}[s.currentConfig().Security.EnableCaptcha],
 		0, // PoW功能已移除
-		map[bool]int{true: 1, false: 0}[s.config.Security.EnableDDOS],
-		map[bool]int{true: 1, false: 0}[s.config.Security.EnableWAF],
-		map[bool]int{true: 1, false: 0}[s.config.Security.EnableUAFilter],
-		map[bool]int{true: 1, false: 0}[s.config.Compression.Enabled],
-		map[bool]int{true: 1, false: 0}[s.config.ImageOptimization.Enabled])
+		map[bool]int{true: 1, false: 0}[s.currentConfig().Security.EnableDDOS],
+		map[bool]int{true: 1, false: 0}[s.currentConfig().Security.EnableWAF],
+		map[bool]int{true: 1, false: 0}[s.currentConfig().Security.EnableUAFilter],
+		map[bool]int{true: 1, false: 0}[s.currentConfig().Compression.Enabled],
+		map[bool]int{true: 1, false: 0}[s.currentConfig().ImageOptimization.Enabled])
 
 	// 添加监控器指标（如果启用）
 	if s.monitorManager != nil {

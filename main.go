@@ -377,6 +377,7 @@ func main() {
 	gitServer.SetSSLManager(sslManager)
 
 	webServer := web.NewServer(cfg, proxyManager, securityManager, sslManager, gitServer, notificationIntegrator, version)
+	configWatcher.OnReloadGuard(webServer.LockConfigEdits)
 
 	// 将威胁情报管理器链接到 Web 服务器
 	webServer.SetThreatIntelManager(threatIntelManager)
@@ -408,7 +409,7 @@ func main() {
 		// 更新全局配置引用
 		cfg = newConfig
 		// 更新Web服务器的配置引用
-		webServer.UpdateConfig(newConfig)
+		webServer.ApplyReloadConfig(newConfig)
 
 		// 重新初始化日志系统（如果日志级别发生变化）
 		if newConfig.Server.LogLevel != "" {

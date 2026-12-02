@@ -86,7 +86,7 @@ func (s *Server) shouldFeedML(r *http.Request) bool {
 	}
 	path := r.URL.Path
 
-	if s.config.AdminPrefix != "" && strings.HasPrefix(path, s.config.AdminPrefix) {
+	if s.currentConfig().AdminPrefix != "" && strings.HasPrefix(path, s.currentConfig().AdminPrefix) {
 		return false
 	}
 	if path == "/metrics" || path == "/healthz" || path == "/favicon.ico" || path == "/robots.txt" {

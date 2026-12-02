@@ -475,7 +475,7 @@ func (s *Server) handleAPIWebAuthnFinishLogin(w http.ResponseWriter, r *http.Req
 
 	// 确定用户角色（这里简化处理，实际应该从数据库获取）
 	userRole := RoleSuperAdmin // 默认超级管理员
-	if req.Username != s.config.Admin.Username {
+	if req.Username != s.currentConfig().Admin.Username {
 		// 尝试从用户管理器获取
 		if dbUser, err := s.userManager.GetUserByUsername(req.Username); err == nil {
 			userRole = dbUser.Role

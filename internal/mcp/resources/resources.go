@@ -33,12 +33,31 @@ import (
 // Deps 子集，避免与 tools.Deps 耦合循环 import。
 // 都是可选；nil 字段在对应 resource 内部检测后返回错误。
 type Deps struct {
-	Version    string
-	Config     *config.Config
-	ConfigFile string
-	SSL        *ssl.Manager
-	Proxy      *proxy.Manager
-	Tasks      *mcp.TaskRegistry
+	Version string
+	Config  *config.Config
+	// CurrentConfig 可选热重载钩子：每次读取 resource 时调用一次，返回当前
+	// 已发布的配置快照。nil 或返回 nil 时回退到 Config，保持旧行为。
+	// 这样 handler 不会把启动时捕获的旧配置指针固化下来。
+	CurrentConfig func() *config.Config
+	ConfigFile    string
+	SSL           *ssl.Manager
+	Proxy         *proxy.Manager
+	Tasks         *mcp.TaskRegistry
+}
+
+// currentConfig 取得本次 resource 读取所用的配置快照。
+// 每个 reader 只在入口调用一次，后续逻辑都用同一个指针，保证单次响应
+// 内部配置视图一致；有 CurrentConfig 时优先使用，否则回退到 Config。
+func (d *Deps) currentConfig() *config.Config {
+	if d == nil {
+		return nil
+	}
+	if d.CurrentConfig != nil {
+		if cfg := d.CurrentConfig(); cfg != nil {
+			return cfg
+		}
+	}
+	return d.Config
 }
 
 // Register 把核心 resource 注册到 ResourceRegistry。
@@ -181,20 +200,22 @@ func redactValue(v reflect.Value) reflect.Value {
 
 func configCurrentReader(d *Deps) mcp.ResourceReader {
 	return func(ctx context.Context, uri string, caller *mcp.CallContext) (string, string, error) {
-		if d.Config == nil {
+		// 每次读取都向 provider 取一次当前已发布配置；没有 provider 时才回退到 Deps.Config。
+		cfg := d.currentConfig()
+		if cfg == nil {
 			return "", "", fmt.Errorf("config not loaded")
 		}
 		// 深拷贝再脱敏，不动原始内存
-		clone := *d.Config
+		clone := *cfg
 		// 顶层 slice/map 字段需要单独深拷贝避免和原始 config 共享底层数组
-		if d.Config.MCP.Tokens != nil {
-			cp := make([]config.MCPToken, len(d.Config.MCP.Tokens))
-			copy(cp, d.Config.MCP.Tokens)
+		if cfg.MCP.Tokens != nil {
+			cp := make([]config.MCPToken, len(cfg.MCP.Tokens))
+			copy(cp, cfg.MCP.Tokens)
 			clone.MCP.Tokens = cp
 		}
-		if d.Config.SSL.DNSProviders != nil {
-			cp := make([]config.DNSProvider, len(d.Config.SSL.DNSProviders))
-			copy(cp, d.Config.SSL.DNSProviders)
+		if cfg.SSL.DNSProviders != nil {
+			cp := make([]config.DNSProvider, len(cfg.SSL.DNSProviders))
+			copy(cp, cfg.SSL.DNSProviders)
 			clone.SSL.DNSProviders = cp
 		}
 		// reflect 走起
@@ -217,18 +238,18 @@ func metricsSnapshotReader(d *Deps) mcp.ResourceReader {
 			"version":     d.Version,
 			"server_time": now.Format(time.RFC3339),
 		}
-		if d.Config != nil {
-			snap["sites_total"] = len(d.Config.Proxy.Rules)
+		if cfg := d.currentConfig(); cfg != nil {
+			snap["sites_total"] = len(cfg.Proxy.Rules)
 			enabled := 0
-			for _, r := range d.Config.Proxy.Rules {
+			for _, r := range cfg.Proxy.Rules {
 				if r.Enabled {
 					enabled++
 				}
 			}
 			snap["sites_enabled"] = enabled
-			snap["static_sites"] = len(d.Config.StaticSites)
-			snap["php_sites"] = len(d.Config.PHPSites)
-			snap["cluster_mode"] = d.Config.GetClusterMode()
+			snap["static_sites"] = len(cfg.StaticSites)
+			snap["php_sites"] = len(cfg.PHPSites)
+			snap["cluster_mode"] = cfg.GetClusterMode()
 		}
 		if d.SSL != nil {
 			list := d.SSL.GetCertificateList()
@@ -267,14 +288,15 @@ func metricsSnapshotReader(d *Deps) mcp.ResourceReader {
 
 func logsAccessReader(d *Deps) mcp.ResourceReader {
 	return func(ctx context.Context, uri string, caller *mcp.CallContext) (string, string, error) {
-		if d.Config == nil {
+		cfg := d.currentConfig()
+		if cfg == nil {
 			return "", "", fmt.Errorf("config not loaded")
 		}
 		q, err := mcp.ParseURIQuery(uri)
 		if err != nil {
 			return "", "", fmt.Errorf("parse query: %w", err)
 		}
-		path := d.Config.Server.AccessLogPath
+		path := cfg.Server.AccessLogPath
 		if path == "" {
 			return "", "", fmt.Errorf("access log path not configured")
 		}
@@ -319,10 +341,11 @@ func logsAccessReader(d *Deps) mcp.ResourceReader {
 
 func logsErrorSourcesReader(d *Deps) mcp.ResourceReader {
 	return func(ctx context.Context, uri string, caller *mcp.CallContext) (string, string, error) {
-		if d.Config == nil {
+		cfg := d.currentConfig()
+		if cfg == nil {
 			return "", "", fmt.Errorf("config not loaded")
 		}
-		sources := logview.ListSources(d.Config)
+		sources := logview.ListSources(cfg)
 		buf, err := json.MarshalIndent(map[string]any{
 			"total":   len(sources),
 			"sources": sources,
@@ -336,14 +359,15 @@ func logsErrorSourcesReader(d *Deps) mcp.ResourceReader {
 
 func logsErrorReader(d *Deps) mcp.ResourceReader {
 	return func(ctx context.Context, uri string, caller *mcp.CallContext) (string, string, error) {
-		if d.Config == nil {
+		cfg := d.currentConfig()
+		if cfg == nil {
 			return "", "", fmt.Errorf("config not loaded")
 		}
 		q, err := mcp.ParseURIQuery(uri)
 		if err != nil {
 			return "", "", fmt.Errorf("parse query: %w", err)
 		}
-		src, ok := logview.FindSource(d.Config, q.Get("id"), q.Get("kind"), q.Get("domain"))
+		src, ok := logview.FindSource(cfg, q.Get("id"), q.Get("kind"), q.Get("domain"))
 		if !ok {
 			return "", "", fmt.Errorf("error log source not found")
 		}

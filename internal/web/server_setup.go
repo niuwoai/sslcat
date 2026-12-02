@@ -159,13 +159,56 @@ func (s *Server) setupConfigVersionRoutes() {
 	s.log.Info("Config version management API routes registered")
 }
 
+// currentConfig 返回已发布的只读运行配置；测试直接构造 Server 时在编辑锁下读取初始配置。
+func (s *Server) currentConfig() *config.Config {
+	if cfg := s.runtimeConfig.Load(); cfg != nil {
+		return cfg
+	}
+	s.configEditMu.Lock()
+	defer s.configEditMu.Unlock()
+	if cfg := s.runtimeConfig.Load(); cfg != nil {
+		return cfg
+	}
+	return s.config
+}
+
+// LockConfigEdits 让文件重载与管理 API 的配置保存按相同顺序执行。
+func (s *Server) LockConfigEdits() func() {
+	s.configEditMu.Lock()
+	return s.configEditMu.Unlock
+}
+
+// ApplyReloadConfig 在持有 LockConfigEdits 返回的锁时发布重载配置。
+func (s *Server) ApplyReloadConfig(newConfig *config.Config) {
+	s.updateConfigLocked(newConfig)
+}
+
 // UpdateConfig 更新服务器配置（热重载时调用）
 func (s *Server) UpdateConfig(newConfig *config.Config) {
+	s.configEditMu.Lock()
+	defer s.configEditMu.Unlock()
+	s.updateConfigLocked(newConfig)
+}
+
+func (s *Server) updateConfigLocked(newConfig *config.Config) {
 	s.log.Info("Updating server configuration")
 
 	oldConfig := s.config
+	if s.runtimeConfig.Load() == nil {
+		s.runtimeConfig.Store(oldConfig)
+	}
 	s.cleanupOldConfigResources(oldConfig, newConfig)
+
+	// 静态站点配置在同一把锁内替换并重建请求快照：
+	// 既避免与并发管理修改交错，也让静态文件处理器改用新配置。
+	s.staticSitesMu.Lock()
 	s.config = newConfig
+	s.publishStaticSitesLocked(newConfig.StaticSites)
+	s.staticSitesMu.Unlock()
+
+	if s.staticHandler != nil {
+		s.staticHandler.UpdateConfig(newConfig)
+	}
 
 	if s.compressor != nil {
 		s.compressor = compression.NewCompressor(compression.FromConfig(newConfig))
@@ -188,6 +231,7 @@ func (s *Server) UpdateConfig(newConfig *config.Config) {
 		s.log.Infof("Admin prefix changed: %s -> %s", oldConfig.AdminPrefix, newConfig.AdminPrefix)
 	}
 
+	s.runtimeConfig.Store(newConfig)
 	s.log.Info("Server configuration updated successfully")
 }
 

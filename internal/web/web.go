@@ -48,19 +48,21 @@ func (s *Server) handleStaticSitesAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 写入/更新配置项
-	updated := false
-	for i := range s.config.StaticSites {
-		if strings.EqualFold(s.config.StaticSites[i].Domain, domain) {
-			s.config.StaticSites[i].Root = root
-			s.config.StaticSites[i].Index = index
-			s.config.StaticSites[i].Enabled = true
-			updated = true
-			break
+	// 写入/更新配置项：统一写事务，先落盘，成功后才发布到运行时与请求快照
+	if _, err := s.updateStaticSites(func(current []config.StaticSite) ([]config.StaticSite, error) {
+		for i := range current {
+			if strings.EqualFold(current[i].Domain, domain) {
+				current[i].Root = root
+				current[i].Index = index
+				current[i].Enabled = true
+				return current, nil
+			}
 		}
-	}
-	if !updated {
-		s.config.StaticSites = append(s.config.StaticSites, config.StaticSite{Domain: domain, Root: root, Index: index, Enabled: true})
+		return append(current, config.StaticSite{Domain: domain, Root: root, Index: index, Enabled: true}), nil
+	}); err != nil {
+		s.log.Errorf("Failed to save static site %s: %v", domain, err)
+		http.Error(w, fmt.Sprintf("failed to save config: %v", err), http.StatusInternalServerError)
+		return
 	}
 
 	// 异步允许域名触发证书申请（若启用 ACME），避免阻塞 HTTP 响应
@@ -70,8 +72,7 @@ func (s *Server) handleStaticSitesAdd(w http.ResponseWriter, r *http.Request) {
 		}(domain)
 	}
 
-	_ = s.config.Save(s.config.ConfigFile)
-	http.Redirect(w, r, s.config.AdminPrefix+"/static-sites", http.StatusFound)
+	http.Redirect(w, r, s.currentConfig().AdminPrefix+"/static-sites", http.StatusFound)
 }
 
 // handleStaticSitesDelete 删除静态站点
@@ -84,15 +85,21 @@ func (s *Server) handleStaticSitesDelete(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	domain := strings.ToLower(strings.TrimSpace(r.FormValue("domain")))
-	var out []config.StaticSite
-	for _, ss := range s.config.StaticSites {
-		if !strings.EqualFold(ss.Domain, domain) {
-			out = append(out, ss)
+	// 统一写事务：先落盘，成功后才发布到运行时与请求快照
+	if _, err := s.updateStaticSites(func(current []config.StaticSite) ([]config.StaticSite, error) {
+		out := make([]config.StaticSite, 0, len(current))
+		for _, ss := range current {
+			if !strings.EqualFold(ss.Domain, domain) {
+				out = append(out, ss)
+			}
 		}
+		return out, nil
+	}); err != nil {
+		s.log.Errorf("Failed to delete static site %s: %v", domain, err)
+		http.Error(w, fmt.Sprintf("failed to save config: %v", err), http.StatusInternalServerError)
+		return
 	}
-	s.config.StaticSites = out
-	_ = s.config.Save(s.config.ConfigFile)
-	http.Redirect(w, r, s.config.AdminPrefix+"/static-sites", http.StatusFound)
+	http.Redirect(w, r, s.currentConfig().AdminPrefix+"/static-sites", http.StatusFound)
 }
 
 // serveStatic 若命中静态站点规则则服务本地文件
@@ -101,7 +108,8 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) bool {
 	if idx := strings.Index(host, ":"); idx != -1 {
 		host = host[:idx]
 	}
-	for _, site := range s.config.StaticSites {
+	// 读取静态站点配置快照（无锁、不可变），热重载后自动使用新配置
+	for _, site := range s.staticSitesSnapshot() {
 		if !site.Enabled {
 			continue
 		}

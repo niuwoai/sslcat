@@ -36,7 +36,7 @@ func (s *Server) handleAPIAuthLogin(w http.ResponseWriter, r *http.Request) {
 	var authenticatedUser *User
 
 	// 1. 首先检查是否为超管用户名，如果是则优先使用超管认证
-	usernameMatch := req.Username == s.config.Admin.Username
+	usernameMatch := req.Username == s.currentConfig().Admin.Username
 	if usernameMatch {
 		// 超管用户名，优先使用超管认证
 		passwordMatch := s.verifyAdminPassword(req.Password)
@@ -178,7 +178,7 @@ func (s *Server) handleAPIAuthTOTPLogin(w http.ResponseWriter, r *http.Request) 
 	clientIP := s.getClientIP(r)
 
 	// 1. 检查 TOTP 是否已启用
-	if !s.config.Admin.EnableTOTP {
+	if !s.currentConfig().Admin.EnableTOTP {
 		w.WriteHeader(http.StatusBadRequest)
 		json.NewEncoder(w).Encode(map[string]string{"error": "TOTP is not enabled"})
 		return
@@ -243,7 +243,7 @@ func (s *Server) handleAPIAuthTOTPLogin(w http.ResponseWriter, r *http.Request) 
 	// 7. 创建超级管理员会话
 	userAgent := r.Header.Get("User-Agent")
 	session, err := s.sessionManager.CreateSession(
-		s.config.Admin.Username,
+		s.currentConfig().Admin.Username,
 		RoleSuperAdmin,
 		clientIP,
 		userAgent,
@@ -260,7 +260,7 @@ func (s *Server) handleAPIAuthTOTPLogin(w http.ResponseWriter, r *http.Request) 
 
 	// 记录用户操作日志
 	s.userManager.LogUserAction(
-		s.config.Admin.Username,
+		s.currentConfig().Admin.Username,
 		"totp_login_success",
 		"system",
 		"TOTP紧急登录成功（忘记密码）",
@@ -269,16 +269,16 @@ func (s *Server) handleAPIAuthTOTPLogin(w http.ResponseWriter, r *http.Request) 
 	)
 
 	// 审计
-	s.audit("totp_login_success", s.config.Admin.Username)
+	s.audit("totp_login_success", s.currentConfig().Admin.Username)
 
-	s.log.Infof("TOTP紧急登录成功: %s (IP: %s)", s.config.Admin.Username, clientIP)
+	s.log.Infof("TOTP紧急登录成功: %s (IP: %s)", s.currentConfig().Admin.Username, clientIP)
 
 	// 返回用户信息
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"success": true,
 		"user": map[string]interface{}{
-			"username": s.config.Admin.Username,
+			"username": s.currentConfig().Admin.Username,
 			"role":     RoleSuperAdmin,
 		},
 	})
@@ -306,7 +306,7 @@ func (s *Server) handleAPIAuthMe(w http.ResponseWriter, r *http.Request) {
 		isActive = user.IsActive
 	} else {
 		// 如果是配置文件中的管理员，始终为活跃状态
-		if session.Username == s.config.Admin.Username {
+		if session.Username == s.currentConfig().Admin.Username {
 			isActive = true
 		}
 	}

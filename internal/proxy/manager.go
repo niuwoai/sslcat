@@ -49,7 +49,11 @@ type ResponseProcessor interface {
 
 // Manager 代理管理器
 type Manager struct {
-	config          *config.Config
+	// config 以原子指针方式保存“当前配置快照”。
+	// 写侧只在 Reload 中通过 storeConfig 发布一次新快照，读侧通过 snapshotConfig
+	// 原子载入一次并在本次调用内复用，避免并发代理请求 / GetProxyConfig 与
+	// Reload 之间对 m.config 指针本身发生数据竞态。
+	config          atomic.Pointer[config.Config]
 	sslManager      *ssl.Manager
 	securityManager *security.Manager
 	proxyCache      map[string]*httputil.ReverseProxy
@@ -96,7 +100,6 @@ type Manager struct {
 // NewManager 创建代理管理器
 func NewManager(cfg *config.Config, sslMgr *ssl.Manager, secMgr *security.Manager, cdn *cache.CDNCache, version string) *Manager {
 	manager := &Manager{
-		config:              cfg,
 		sslManager:          sslMgr,
 		securityManager:     secMgr,
 		proxyCache:          make(map[string]*httputil.ReverseProxy),
@@ -130,9 +133,33 @@ func NewManager(cfg *config.Config, sslMgr *ssl.Manager, secMgr *security.Manage
 	}
 
 	// 初始化负载均衡器
+	manager.storeConfig(cfg)
 	manager.initializeLoadBalancers()
 
 	return manager
+}
+
+// snapshotConfig 原子载入当前配置快照。
+// 调用方应在一次请求/一次方法调用内只调用一次并复用返回值，避免同一次处理
+// 过程中看到两代不同的配置。返回的指针与其内部嵌套字段由配置的生产者负责不再
+// 就地改写（见 Reload 的说明）。
+func (m *Manager) snapshotConfig() *config.Config {
+	if m != nil {
+		if cfg := m.config.Load(); cfg != nil {
+			return cfg
+		}
+	}
+	// 未初始化（理论上不应发生）时返回空配置，避免读路径 nil 解引用
+	return &config.Config{}
+}
+
+// storeConfig 原子发布新的配置快照。
+// 仅在 Reload（以及 NewManager 初始化）中调用，保证写侧只有一个发布点。
+func (m *Manager) storeConfig(cfg *config.Config) {
+	if m == nil || cfg == nil {
+		return
+	}
+	m.config.Store(cfg)
 }
 
 // SetSlowRequestRecorder 设置慢请求记录器
@@ -275,7 +302,8 @@ func (m *Manager) ErrorLogStats() map[string]interface{} {
 
 // initializeLoadBalancers 初始化负载均衡器
 func (m *Manager) initializeLoadBalancers() {
-	for _, rule := range m.config.Proxy.Rules {
+	cfg := m.snapshotConfig()
+	for _, rule := range cfg.Proxy.Rules {
 		if rule.LoadBalancerEnabled && len(rule.LoadBalancerBackends) > 0 {
 			if err := m.createLoadBalancer(&rule); err != nil {
 				m.log.Errorf("Failed to create load balancer for domain %s: %v", rule.Domain, err)
@@ -523,7 +551,7 @@ func (m *Manager) proxyToBackend(w http.ResponseWriter, r *http.Request, rule *c
 	}
 
 	// CDN 缓存直出（仅 GET/HEAD，且全局或域名启用）
-	cdnEnabled := m.config.CDNCache.Enabled || (rule != nil && rule.CDNEnabled)
+	cdnEnabled := m.snapshotConfig().CDNCache.Enabled || (rule != nil && rule.CDNEnabled)
 	if m.cdnCache != nil && cdnEnabled {
 		// 临时修改请求Host为后端域名，确保缓存路径一致性
 		originalHost := r.Host
@@ -1009,7 +1037,8 @@ func (m *Manager) GetUpstreamCacheStats() map[string]interface{} {
 
 // GetProxyConfig 获取指定域名的代理配置
 func (m *Manager) GetProxyConfig(domain string) *config.ProxyRule {
-	return m.config.GetProxyRule(domain)
+	// 原子载入一次配置快照后读取，避免与 Reload 发布新快照并发
+	return m.snapshotConfig().GetProxyRule(domain)
 }
 
 // GetLoadBalancerStats 获取指定域名的负载均衡统计（含各后端健康与指标），仅多后端时有效
@@ -1048,7 +1077,7 @@ func (m *Manager) ProxyRequest(w http.ResponseWriter, r *http.Request, rule *con
 	}
 
 	// CDN 缓存直出（仅 GET/HEAD，且全局或域名启用）
-	cdnEnabled := m.config.CDNCache.Enabled || (rule != nil && rule.CDNEnabled)
+	cdnEnabled := m.snapshotConfig().CDNCache.Enabled || (rule != nil && rule.CDNEnabled)
 	if m.cdnCache != nil && cdnEnabled {
 		// 临时修改请求Host为后端域名，确保缓存路径一致性
 		originalHost := r.Host
@@ -1188,7 +1217,7 @@ func (m *Manager) ProxyRequest(w http.ResponseWriter, r *http.Request, rule *con
 			}
 			cdnEnabledFromCtx, _ := ctx.Value(cdnEnabledKey).(bool)
 			if !cdnEnabledFromCtx {
-				cdnEnabledFromCtx = m.config.CDNCache.Enabled || (ruleFromCtx != nil && ruleFromCtx.CDNEnabled)
+				cdnEnabledFromCtx = m.snapshotConfig().CDNCache.Enabled || (ruleFromCtx != nil && ruleFromCtx.CDNEnabled)
 			}
 
 			// 记录响应详情
@@ -1317,12 +1346,14 @@ func (m *Manager) ProxyRequest(w http.ResponseWriter, r *http.Request, rule *con
 
 // getOrCreateProxy 获取或创建反向代理
 func (m *Manager) getOrCreateProxy(rule *config.ProxyRule) *httputil.ReverseProxy {
+	// 本次调用只取一次配置快照，保证缓存键、Transport 与日志包装看到同一代配置
+	cfgSnapshot := m.snapshotConfig()
 	targetURL, err := m.normalizeProxyTargetURL(rule)
 	if err != nil {
 		m.log.Errorf("Failed to parse target URL: %v", err)
 		return nil
 	}
-	key := m.buildProxyCacheKey(rule, targetURL)
+	key := m.buildProxyCacheKey(cfgSnapshot, rule, targetURL)
 
 	m.cacheMutex.RLock()
 	if proxy, exists := m.proxyCache[key]; exists {
@@ -1414,7 +1445,7 @@ func (m *Manager) getOrCreateProxy(rule *config.ProxyRule) *httputil.ReverseProx
 
 		// 检查是否为云存储服务
 		isCloudStorage := m.isCloudStorageService(rule.Target)
-		cdnEnabled := m.config.CDNCache.Enabled || (rule != nil && rule.CDNEnabled)
+		cdnEnabled := m.snapshotConfig().CDNCache.Enabled || (rule != nil && rule.CDNEnabled)
 
 		if isCloudStorage || cdnEnabled {
 			// 移除所有可能干扰的代理头部
@@ -1459,13 +1490,13 @@ func (m *Manager) getOrCreateProxy(rule *config.ProxyRule) *httputil.ReverseProx
 		m.logRequestDetails(req, "OUTGOING_REQUEST", rule)
 	}
 
-	baseTransport := newUpstreamTransport(rule, &m.config.Proxy)
+	baseTransport := newUpstreamTransport(rule, &cfgSnapshot.Proxy)
 
 	// 包装Transport以记录实际发送的请求
 	proxy.Transport = &loggingTransport{
 		base:   baseTransport,
 		log:    m.log,
-		config: m.config,
+		config: cfgSnapshot,
 	}
 
 	// 自定义错误处理
@@ -1578,7 +1609,11 @@ func (m *Manager) normalizeProxyTargetURL(rule *config.ProxyRule) (string, error
 	return parsedURL.String(), nil
 }
 
-func (m *Manager) buildProxyCacheKey(rule *config.ProxyRule, targetURL string) string {
+// buildProxyCacheKey 基于调用方持有的配置快照构建代理缓存键
+func (m *Manager) buildProxyCacheKey(cfg *config.Config, rule *config.ProxyRule, targetURL string) string {
+	if cfg == nil {
+		cfg = m.snapshotConfig()
+	}
 	h := sha1.New()
 	write := func(format string, args ...interface{}) {
 		fmt.Fprintf(h, format, args...)
@@ -1593,10 +1628,10 @@ func (m *Manager) buildProxyCacheKey(rule *config.ProxyRule, targetURL string) s
 	write("tls_handshake_timeout=%d", rule.TLSHandshakeTimeoutSec)
 	write("expect_continue_timeout=%d", rule.ExpectContinueTimeoutSec)
 	write("response_header_timeout=%d", rule.ResponseHeaderTimeoutSec)
-	write("default_response_header_timeout=%d", m.config.Proxy.DefaultResponseHeaderTimeoutSec)
-	write("max_idle_conns=%d", m.config.Proxy.MaxIdleConns)
-	write("max_idle_conns_per_host=%d", m.config.Proxy.MaxIdleConnsPerHost)
-	write("max_conns_per_host=%d", m.config.Proxy.MaxConnsPerHost)
+	write("default_response_header_timeout=%d", cfg.Proxy.DefaultResponseHeaderTimeoutSec)
+	write("max_idle_conns=%d", cfg.Proxy.MaxIdleConns)
+	write("max_idle_conns_per_host=%d", cfg.Proxy.MaxIdleConnsPerHost)
+	write("max_conns_per_host=%d", cfg.Proxy.MaxConnsPerHost)
 	write("upstream_http2=%t", rule.UpstreamHTTP2Enabled)
 	write("optimize_host_header=%t", rule.OptimizeHostHeader)
 	write("cloud_storage_endpoint=%s", rule.CloudStorageEndpoint)
@@ -2363,9 +2398,10 @@ func (m *Manager) GetProxyStats() map[string]interface{} {
 	m.cacheMutex.RLock()
 	defer m.cacheMutex.RUnlock()
 
+	cfgSnapshot := m.snapshotConfig()
 	stats := map[string]interface{}{
 		"cached_proxies": len(m.proxyCache),
-		"active_rules":   len(m.config.Proxy.Rules),
+		"active_rules":   len(cfgSnapshot.Proxy.Rules),
 	}
 
 	// 添加负载均衡器统计
@@ -2390,11 +2426,14 @@ func (m *Manager) GetName() string {
 
 // Reload 重载代理配置
 func (m *Manager) Reload(newConfig *config.Config) error {
+	if newConfig == nil {
+		return fmt.Errorf("proxy manager reload: new config is nil")
+	}
 	m.log.Info("Reloading proxy manager configuration")
 
-	// 更新配置
-	oldConfig := m.config
-	m.config = newConfig
+	// 更新配置：原子发布新快照，读路径（代理请求 / GetProxyConfig 等）不受影响
+	oldConfig := m.snapshotConfig()
+	m.storeConfig(newConfig)
 
 	if m.cdnCache != nil {
 		m.cdnCache.UpdateConfig(newConfig)
@@ -2430,7 +2469,7 @@ func (m *Manager) Reload(newConfig *config.Config) error {
 		if err != nil {
 			continue
 		}
-		expectedKeys[m.buildProxyCacheKey(rule, targetURL)] = true
+		expectedKeys[m.buildProxyCacheKey(newConfig, rule, targetURL)] = true
 	}
 	// 清理不再使用的代理缓存
 	for key := range m.proxyCache {
@@ -2485,7 +2524,7 @@ func (m *Manager) Validate(newConfig *config.Config) error {
 // logRequestDetails 记录请求详情
 func (m *Manager) logRequestDetails(r *http.Request, requestType string, rule *config.ProxyRule) {
 	// 只在调试模式下记录详细请求信息
-	if !m.config.Server.Debug {
+	if !m.snapshotConfig().Server.Debug {
 		return
 	}
 
@@ -2573,7 +2612,7 @@ func isSensitiveHeader(name string) bool {
 // logResponseDetails 记录响应详情
 func (m *Manager) logResponseDetails(resp *http.Response, rule *config.ProxyRule) {
 	// 只在调试模式下记录详细响应信息
-	if !m.config.Server.Debug {
+	if !m.snapshotConfig().Server.Debug {
 		return
 	}
 
@@ -2887,8 +2926,10 @@ func (m *Manager) FindRuleByDomain(domain string) *config.ProxyRule {
 		host = domain[:idx]
 	}
 
-	for i := range m.config.Proxy.Rules {
-		rule := &m.config.Proxy.Rules[i]
+	// 原子载入一次配置快照，避免与 Reload 发布新快照并发读写
+	cfg := m.snapshotConfig()
+	for i := range cfg.Proxy.Rules {
+		rule := &cfg.Proxy.Rules[i]
 		if rule.Domain == host && rule.Enabled {
 			return rule
 		}

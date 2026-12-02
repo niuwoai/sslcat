@@ -21,7 +21,7 @@ func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
 
 	if r.Method == "GET" {
 		// 如果已启用 TOTP，显示禁用选项
-		if s.config.Admin.EnableTOTP {
+		if s.currentConfig().Admin.EnableTOTP {
 			fmt.Fprintf(w, `<!DOCTYPE html><html><head><meta charset="utf-8"><title>TOTP设置</title>
 			<link href="https://cdnproxy.some.im/cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet"></head><body>
 			<div class="container mt-4">
@@ -32,14 +32,14 @@ func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
 					<button class="btn btn-warning" type="submit">禁用 TOTP</button>
 					<a class="btn btn-secondary ms-2" href="%s/settings">返回</a>
 				</form>
-			</div></body></html>`, s.config.AdminPrefix)
+			</div></body></html>`, s.currentConfig().AdminPrefix)
 			return
 		}
 
 		// 生成新的 TOTP 密钥
 		key, err := totp.Generate(totp.GenerateOpts{
 			Issuer:      "SSLcat",
-			AccountName: s.config.Admin.Username,
+			AccountName: s.currentConfig().Admin.Username,
 		})
 		if err != nil {
 			http.Error(w, "Failed to generate TOTP key", http.StatusInternalServerError)
@@ -85,7 +85,7 @@ func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
 					</form>
 				</div>
 			</div>
-		</div></body></html>`, qrDataURL, key.Secret(), s.config.AdminPrefix)
+		</div></body></html>`, qrDataURL, key.Secret(), s.currentConfig().AdminPrefix)
 		return
 	}
 
@@ -93,15 +93,35 @@ func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
 		action := r.FormValue("action")
 
 		if action == "disable" {
-			// 禁用 TOTP
-			s.config.Admin.EnableTOTP = false
-			s.config.Admin.TOTPSecret = ""
-			// 删除TOTP密钥文件
-			if s.config.Admin.TOTPSecretFile != "" {
-				_ = os.Remove(s.config.Admin.TOTPSecretFile)
+			// 禁用 TOTP：先在候选配置上编辑并保存，成功后才删除密钥文件并发布
+			s.configEditMu.Lock()
+			defer s.configEditMu.Unlock()
+
+			candidate, err := cloneConfigForMutate(s.config)
+			if err != nil {
+				s.log.Errorf("克隆 TOTP 配置失败: %v", err)
+				http.Error(w, "Failed to load configuration", http.StatusInternalServerError)
+				return
 			}
-			_ = s.config.Save(s.config.ConfigFile)
-			http.Redirect(w, r, s.config.AdminPrefix+"/settings", http.StatusFound)
+
+			candidate.Admin.EnableTOTP = false
+			candidate.Admin.TOTPSecret = ""
+
+			if err := candidate.Save(candidate.ConfigFile); err != nil {
+				s.log.Errorf("保存 TOTP 禁用配置失败: %v", err)
+				http.Error(w, "Failed to save configuration", http.StatusInternalServerError)
+				return
+			}
+
+			// 删除TOTP密钥文件：保存已成功，删除失败仅记录，不影响禁用结果
+			if candidate.Admin.TOTPSecretFile != "" {
+				if err := os.Remove(candidate.Admin.TOTPSecretFile); err != nil && !os.IsNotExist(err) {
+					s.log.Warnf("删除 TOTP 密钥文件失败: %v", err)
+				}
+			}
+
+			s.publishSensitiveConfigLocked(candidate)
+			http.Redirect(w, r, candidate.AdminPrefix+"/settings", http.StatusFound)
 			return
 		}
 
@@ -121,20 +141,47 @@ func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
-			// 保存TOTP密钥到文件
-			if s.config.Admin.TOTPSecretFile != "" {
-				if err := writeSensitiveFileAtomically(s.config.Admin.TOTPSecretFile, []byte(secret+"\n"), 0600); err != nil {
+			// 验证通过后在锁内编辑候选配置：保存成功前不写密钥文件、不改共享配置，
+			// 保证失败时 TOTP 不会提前生效，也不会留下可用密钥。
+			s.configEditMu.Lock()
+			defer s.configEditMu.Unlock()
+
+			candidate, err := cloneConfigForMutate(s.config)
+			if err != nil {
+				s.log.Errorf("克隆 TOTP 配置失败: %v", err)
+				http.Error(w, "Failed to load configuration", http.StatusInternalServerError)
+				return
+			}
+			prevEnabled := candidate.Admin.EnableTOTP
+			prevSecret := candidate.Admin.TOTPSecret
+
+			candidate.Admin.EnableTOTP = true
+			candidate.Admin.TOTPSecret = secret
+
+			// 先保存候选配置；失败则配置与密钥文件都保持原样
+			if err := candidate.Save(candidate.ConfigFile); err != nil {
+				s.log.Errorf("保存 TOTP 配置失败: %v", err)
+				http.Error(w, "Failed to save configuration", http.StatusInternalServerError)
+				return
+			}
+
+			// 保存TOTP密钥到文件；失败则回滚已保存的启用状态，避免启用后无可用密钥
+			if secretFile := candidate.Admin.TOTPSecretFile; secretFile != "" {
+				if err := writeSensitiveFileAtomically(secretFile, []byte(secret+"\n"), 0600); err != nil {
+					candidate.Admin.EnableTOTP = prevEnabled
+					candidate.Admin.TOTPSecret = prevSecret
+					if rollbackErr := candidate.Save(candidate.ConfigFile); rollbackErr != nil {
+						s.log.Errorf("回滚 TOTP 配置失败: %v", rollbackErr)
+					}
+					s.log.Errorf("保存 TOTP 密钥文件失败: %v", err)
 					http.Error(w, "Failed to save TOTP secret: "+err.Error(), http.StatusInternalServerError)
 					return
 				}
 			}
 
-			// 保存配置
-			s.config.Admin.EnableTOTP = true
-			s.config.Admin.TOTPSecret = secret
-			_ = s.config.Save(s.config.ConfigFile)
+			s.publishSensitiveConfigLocked(candidate)
 
-			http.Redirect(w, r, s.config.AdminPrefix+"/settings", http.StatusFound)
+			http.Redirect(w, r, candidate.AdminPrefix+"/settings", http.StatusFound)
 			return
 		}
 	}
@@ -144,7 +191,7 @@ func (s *Server) handleTOTPSetup(w http.ResponseWriter, r *http.Request) {
 
 // verifyTOTP 验证 TOTP 代码
 func (s *Server) verifyTOTP(code string) bool {
-	if !s.config.Admin.EnableTOTP {
+	if !s.currentConfig().Admin.EnableTOTP {
 		return true // TOTP 未启用时直接通过
 	}
 
@@ -159,7 +206,7 @@ func (s *Server) verifyTOTP(code string) bool {
 
 // getEffectiveTOTPSecret 获取有效的TOTP密钥：优先从文件读取
 func (s *Server) getEffectiveTOTPSecret() string {
-	secretFile := s.config.Admin.TOTPSecretFile
+	secretFile := s.currentConfig().Admin.TOTPSecretFile
 	if secretFile != "" {
 		if b, err := os.ReadFile(secretFile); err == nil {
 			secret := strings.TrimSpace(string(b))
@@ -168,7 +215,7 @@ func (s *Server) getEffectiveTOTPSecret() string {
 			}
 		}
 	}
-	return s.config.Admin.TOTPSecret
+	return s.currentConfig().Admin.TOTPSecret
 }
 
 // handleAPITOTPStatus 获取 TOTP 状态
@@ -185,7 +232,7 @@ func (s *Server) handleAPITOTPStatus(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	response := map[string]interface{}{
 		"success": true,
-		"enabled": s.config.Admin.EnableTOTP,
+		"enabled": s.currentConfig().Admin.EnableTOTP,
 	}
 	_ = json.NewEncoder(w).Encode(response)
 }
@@ -204,7 +251,7 @@ func (s *Server) handleAPITOTPGenerate(w http.ResponseWriter, r *http.Request) {
 	// 生成新的 TOTP 密钥
 	key, err := totp.Generate(totp.GenerateOpts{
 		Issuer:      "SSLcat",
-		AccountName: s.config.Admin.Username,
+		AccountName: s.currentConfig().Admin.Username,
 	})
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -244,7 +291,7 @@ func (s *Server) handleAPITOTPGenerate(w http.ResponseWriter, r *http.Request) {
 		"secret":  key.Secret(),
 		"qr_code": qrDataURL,
 		"issuer":  "SSLcat",
-		"account": s.config.Admin.Username,
+		"account": s.currentConfig().Admin.Username,
 	})
 }
 
@@ -292,9 +339,46 @@ func (s *Server) handleAPITOTPEnable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 保存TOTP密钥到文件
-	if s.config.Admin.TOTPSecretFile != "" {
-		if err := writeSensitiveFileAtomically(s.config.Admin.TOTPSecretFile, []byte(req.Secret+"\n"), 0600); err != nil {
+	// 在锁内编辑候选配置：保存成功前不写密钥文件、不改共享配置
+	s.configEditMu.Lock()
+	defer s.configEditMu.Unlock()
+
+	candidate, err := cloneConfigForMutate(s.config)
+	if err != nil {
+		s.log.Errorf("克隆 TOTP 配置失败: %v", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": false,
+			"error":   "Failed to load configuration",
+		})
+		return
+	}
+	prevEnabled := candidate.Admin.EnableTOTP
+	prevSecret := candidate.Admin.TOTPSecret
+
+	candidate.Admin.EnableTOTP = true
+	candidate.Admin.TOTPSecret = req.Secret
+
+	// 先保存候选配置；失败则配置与密钥文件都保持原样，TOTP 不会提前生效
+	if err := candidate.Save(candidate.ConfigFile); err != nil {
+		s.log.Errorf("保存 TOTP 配置失败: %v", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": false,
+			"error":   "Failed to save configuration",
+		})
+		return
+	}
+
+	// 保存TOTP密钥到文件；失败则回滚已保存的启用状态，避免启用后无可用密钥
+	if secretFile := candidate.Admin.TOTPSecretFile; secretFile != "" {
+		if err := writeSensitiveFileAtomically(secretFile, []byte(req.Secret+"\n"), 0600); err != nil {
+			candidate.Admin.EnableTOTP = prevEnabled
+			candidate.Admin.TOTPSecret = prevSecret
+			if rollbackErr := candidate.Save(candidate.ConfigFile); rollbackErr != nil {
+				s.log.Errorf("回滚 TOTP 配置失败: %v", rollbackErr)
+			}
+			s.log.Errorf("保存 TOTP 密钥文件失败: %v", err)
 			w.WriteHeader(http.StatusInternalServerError)
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
 				"success": false,
@@ -304,10 +388,7 @@ func (s *Server) handleAPITOTPEnable(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 保存配置
-	s.config.Admin.EnableTOTP = true
-	s.config.Admin.TOTPSecret = req.Secret
-	_ = s.config.Save(s.config.ConfigFile)
+	s.publishSensitiveConfigLocked(candidate)
 
 	// 审计日志
 	clientIP := s.getClientIP(r)
@@ -331,14 +412,42 @@ func (s *Server) handleAPITOTPDisable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 禁用 TOTP
-	s.config.Admin.EnableTOTP = false
-	s.config.Admin.TOTPSecret = ""
-	// 删除TOTP密钥文件
-	if s.config.Admin.TOTPSecretFile != "" {
-		_ = os.Remove(s.config.Admin.TOTPSecretFile)
+	// 禁用 TOTP：先在候选配置上编辑并保存，成功后才删除密钥文件并发布
+	s.configEditMu.Lock()
+	defer s.configEditMu.Unlock()
+
+	candidate, err := cloneConfigForMutate(s.config)
+	if err != nil {
+		s.log.Errorf("克隆 TOTP 配置失败: %v", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": false,
+			"error":   "Failed to load configuration",
+		})
+		return
 	}
-	_ = s.config.Save(s.config.ConfigFile)
+
+	candidate.Admin.EnableTOTP = false
+	candidate.Admin.TOTPSecret = ""
+
+	if err := candidate.Save(candidate.ConfigFile); err != nil {
+		s.log.Errorf("保存 TOTP 禁用配置失败: %v", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": false,
+			"error":   "Failed to save configuration",
+		})
+		return
+	}
+
+	// 删除TOTP密钥文件：保存已成功，删除失败仅记录，不影响禁用结果
+	if candidate.Admin.TOTPSecretFile != "" {
+		if err := os.Remove(candidate.Admin.TOTPSecretFile); err != nil && !os.IsNotExist(err) {
+			s.log.Warnf("删除 TOTP 密钥文件失败: %v", err)
+		}
+	}
+
+	s.publishSensitiveConfigLocked(candidate)
 
 	// 审计日志
 	clientIP := s.getClientIP(r)
