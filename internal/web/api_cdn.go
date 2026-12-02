@@ -9,28 +9,6 @@ import (
 	"github.com/xurenlu/sslcat/internal/config"
 )
 
-// lockConfigForMutate 取得配置编辑写锁并克隆候选配置；克隆失败时已释放锁。
-func (s *Server) lockConfigForMutate() (*config.Config, error) {
-	s.configEditMu.Lock()
-	candidate, err := cloneConfigForMutate(s.config)
-	if err != nil {
-		s.configEditMu.Unlock()
-		return nil, err
-	}
-	return candidate, nil
-}
-
-// saveAndPublishConfigLocked 保存候选配置，成功后才发布并释放写锁。
-// 保存失败时保持运行配置不变，只释放锁，由调用方写出原有错误响应。
-func (s *Server) saveAndPublishConfigLocked(candidate *config.Config) error {
-	err := candidate.Save(candidate.ConfigFile)
-	if err == nil {
-		s.updateConfigLocked(candidate)
-	}
-	s.configEditMu.Unlock()
-	return err
-}
-
 // CDNStatsResponse CDN统计响应
 type CDNStatsResponse struct {
 	Enabled          bool        `json:"enabled"`
@@ -71,6 +49,7 @@ type CacheObject struct {
 
 // handleAPICDNStats 处理CDN统计API
 func (s *Server) handleAPICDNStats(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -86,15 +65,10 @@ func (s *Server) handleAPICDNStats(w http.ResponseWriter, r *http.Request) {
 		cache = s.proxyManager.GetCDNCache()
 	}
 
-	s.configEditMu.Lock()
-	cdnConfig := s.config.CDNCache
-	cacheRules := append([]config.CDNCacheRule(nil), s.config.CDNCache.Rules...)
-	s.configEditMu.Unlock()
-
 	response := CDNStatsResponse{
-		Enabled:          cdnConfig.Enabled,
-		CacheDir:         cdnConfig.CacheDir,
-		MaxSizeBytes:     cdnConfig.MaxSizeBytes,
+		Enabled:          cfg.CDNCache.Enabled,
+		CacheDir:         cfg.CDNCache.CacheDir,
+		MaxSizeBytes:     cfg.CDNCache.MaxSizeBytes,
 		CurrentSizeBytes: 0,
 		TotalObjects:     0,
 		HitRate:          0,
@@ -122,8 +96,8 @@ func (s *Server) handleAPICDNStats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 从配置快照中获取缓存规则
-	for i, rule := range cacheRules {
+	// 从配置中获取缓存规则
+	for i, rule := range cfg.CDNCache.Rules {
 		response.CacheRules = append(response.CacheRules, CacheRule{
 			ID:         fmt.Sprintf("rule_%d", i),
 			MatchType:  rule.MatchType,
@@ -246,6 +220,7 @@ func (s *Server) handleAPICDNRules(w http.ResponseWriter, r *http.Request) {
 
 // handleAPICDNRulesCreate 创建CDN规则
 func (s *Server) handleAPICDNRulesCreate(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	var req struct {
 		MatchType  string   `json:"match_type"`
 		Pattern    string   `json:"pattern"`
@@ -266,7 +241,7 @@ func (s *Server) handleAPICDNRulesCreate(w http.ResponseWriter, r *http.Request)
 		req.MatchType = "prefix" // 默认前缀匹配
 	}
 
-	// 添加新规则到配置：先克隆候选配置，保存成功后才发布
+	// 添加新规则到配置
 	newRule := config.CDNCacheRule{
 		MatchType:  req.MatchType,
 		Pattern:    req.Pattern,
@@ -274,17 +249,10 @@ func (s *Server) handleAPICDNRulesCreate(w http.ResponseWriter, r *http.Request)
 		TTLSeconds: req.TTLSeconds,
 	}
 
-	candidate, err := s.lockConfigForMutate()
-	if err != nil {
-		s.log.Errorf("克隆配置失败: %v", err)
-		http.Error(w, "保存配置失败", http.StatusInternalServerError)
-		return
-	}
+	cfg.CDNCache.Rules = append(cfg.CDNCache.Rules, newRule)
 
-	candidate.CDNCache.Rules = append(candidate.CDNCache.Rules, newRule)
-
-	// 保存配置，失败时不发布候选
-	if err := s.saveAndPublishConfigLocked(candidate); err != nil {
+	// 保存配置
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 		s.log.Errorf("保存配置失败: %v", err)
 		http.Error(w, "保存配置失败", http.StatusInternalServerError)
 		return

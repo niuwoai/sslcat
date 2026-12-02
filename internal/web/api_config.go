@@ -6,6 +6,7 @@ import (
 
 // handleAPIConfigBotAPIPrefix 返回机器人检测 API 前缀
 func (s *Server) handleAPIConfigBotAPIPrefix(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	// 验证管理员权限
 	if !s.authorizeAPI(w, r, true) {
 		return
@@ -16,7 +17,7 @@ func (s *Server) handleAPIConfigBotAPIPrefix(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	prefix := s.currentConfig().BotAPIPrefix
+	prefix := cfg.BotAPIPrefix
 	if prefix == "" {
 		prefix = "/bot-api" // 兼容旧配置
 	}
@@ -26,4 +27,3 @@ func (s *Server) handleAPIConfigBotAPIPrefix(w http.ResponseWriter, r *http.Requ
 		"prefix":  prefix,
 	})
 }
-

@@ -87,7 +87,7 @@ func formatDurationForFrontend(d time.Duration) string {
 // handleGetAISecurityConfig 获取 AI 安全配置
 func (s *Server) handleGetAISecurityConfig(w http.ResponseWriter, r *http.Request) {
 	// 将配置转换为前端需要的格式（Duration 转为字符串）
-	cfg := s.currentConfig().AISecurity
+	cfg := s.configSnapshot().AISecurity
 
 	// 设置默认值
 	checkInterval := "1h"
@@ -129,6 +129,7 @@ func (s *Server) handleGetAISecurityConfig(w http.ResponseWriter, r *http.Reques
 
 // handleSaveAISecurityConfig 保存 AI 安全配置
 func (s *Server) handleSaveAISecurityConfig(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	// 使用中间结构体接收前端数据（string 类型的 duration）
 	var frontendConfig struct {
 		Enabled        bool    `json:"enabled"`
@@ -214,15 +215,11 @@ func (s *Server) handleSaveAISecurityConfig(w http.ResponseWriter, r *http.Reque
 		MinThreatLevel: frontendConfig.MinThreatLevel,
 	}
 
-	s.configEditMu.Lock()
-	defer s.configEditMu.Unlock()
+	// 更新配置
+	cfg.AISecurity = newConfig
 
-	candidate, err := cloneConfigForMutate(s.config)
-	if err == nil {
-		candidate.AISecurity = newConfig
-		err = candidate.Save(candidate.ConfigFile)
-	}
-	if err != nil {
+	// 保存到文件
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 		s.log.Errorf("保存配置失败: %v", err)
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{
@@ -232,7 +229,7 @@ func (s *Server) handleSaveAISecurityConfig(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	s.updateConfigLocked(candidate)
+	// 重新初始化 AI 安全分析器
 	s.reinitAISecurityAnalyzer()
 
 	w.Header().Set("Content-Type", "application/json")
@@ -314,6 +311,7 @@ func (s *Server) handleAISecurityTest(w http.ResponseWriter, r *http.Request) {
 
 // handleAISecurityAnalyzeNow 立即执行一次分析
 func (s *Server) handleAISecurityAnalyzeNow(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -343,7 +341,7 @@ func (s *Server) handleAISecurityAnalyzeNow(w http.ResponseWriter, r *http.Reque
 	dataCollector := ai.NewDataCollector(
 		s.ddosProtector,
 		s.securityManager,
-		s.currentConfig().AISecurity.AnalysisWindow,
+		cfg.AISecurity.AnalysisWindow,
 	)
 
 	// 收集数据
@@ -377,25 +375,33 @@ func (s *Server) handleAISecurityAnalyzeNow(w http.ResponseWriter, r *http.Reque
 
 // reinitAISecurityAnalyzer 重新初始化 AI 安全分析器
 func (s *Server) reinitAISecurityAnalyzer() {
-	settings := s.config.AISecurity
-	if !settings.Enabled || settings.APIKey == "" {
+	cfg := s.configSnapshot()
+	if !cfg.AISecurity.Enabled || cfg.AISecurity.APIKey == "" {
 		s.aiSecurityAnalyzer = nil
 		s.log.Info("AI 安全分析器已禁用")
 		return
 	}
 
-	if settings.AnalysisWindow == 0 {
-		settings.AnalysisWindow = time.Hour
+	// 默认值写回配置，避免每次启动都补一次。
+	if cfg.AISecurity.AnalysisWindow == 0 {
+		cfg.AISecurity.AnalysisWindow = 1 * time.Hour
+		if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
+			s.log.Warnf("保存 AI 安全分析默认配置失败: %v", err)
+		}
 	}
 
-	s.aiSecurityAnalyzer = ai.NewSecurityAnalyzer(settings, s.notificationIntegrator)
+	// 创建新的分析器
+	s.aiSecurityAnalyzer = ai.NewSecurityAnalyzer(cfg.AISecurity, s.notificationIntegrator)
+
+	// 启动定时分析
 	dataCollector := ai.NewDataCollector(
 		s.ddosProtector,
 		s.securityManager,
-		settings.AnalysisWindow,
+		cfg.AISecurity.AnalysisWindow,
 	)
+
 	s.aiSecurityAnalyzer.Start(dataCollector.Collect)
 
 	s.log.Infof("AI 安全分析器已启动，模型: %s，间隔: %v",
-		settings.Model, settings.CheckInterval)
+		cfg.AISecurity.Model, cfg.AISecurity.CheckInterval)
 }

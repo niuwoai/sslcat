@@ -97,35 +97,28 @@ var (
 //
 // 注：调用方在校验通过后应缓存结果（如 SessionId → AuthResult），避免每次请求都走 argon2。
 type Authenticator struct {
-	cfg         *config.MCPConfig
-	cfgProvider func() *config.MCPConfig
+	// current 每次校验时读取当前生效的 MCP 配置。配置热重载会替换整份配置对象，
+	// 挂载时拿到的指针会停在旧对象上，新增或撤销的令牌就不会生效。
+	current func() *config.MCPConfig
 
 	mu      sync.Mutex
 	buckets map[string]*rateBucket // tokenName -> bucket
 }
 
-// NewAuthenticator 创建鉴权器。
-func NewAuthenticator(cfg *config.MCPConfig) *Authenticator {
+// NewAuthenticator 创建鉴权器。current 在每次校验时返回当前生效的 MCP 配置。
+func NewAuthenticator(current func() *config.MCPConfig) *Authenticator {
 	return &Authenticator{
-		cfg:     cfg,
+		current: current,
 		buckets: make(map[string]*rateBucket),
 	}
 }
 
-// NewAuthenticatorWithProvider 从运行配置快照获取最新的 MCP token 列表。
-func NewAuthenticatorWithProvider(provider func() *config.MCPConfig) *Authenticator {
-	return &Authenticator{cfgProvider: provider, buckets: make(map[string]*rateBucket)}
-}
-
 // Authenticate 用明文 token + 客户端 IP 校验。
 func (a *Authenticator) Authenticate(plain, clientIP string) (*AuthResult, error) {
-	if a == nil || plain == "" {
+	if a == nil || a.current == nil || plain == "" {
 		return nil, ErrUnauthorized
 	}
-	cfg := a.cfg
-	if a.cfgProvider != nil {
-		cfg = a.cfgProvider()
-	}
+	cfg := a.current()
 	if cfg == nil {
 		return nil, ErrUnauthorized
 	}

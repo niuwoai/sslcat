@@ -74,12 +74,13 @@ func (s *Server) handleAPIStats(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAPIProxyRules(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, true) {
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(s.currentConfig().Proxy.Rules)
+	json.NewEncoder(w).Encode(cfg.Proxy.Rules)
 }
 
 func (s *Server) handleAPISSLCerts(w http.ResponseWriter, r *http.Request) {

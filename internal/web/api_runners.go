@@ -1201,6 +1201,7 @@ func (api *RuntimeDetectorAPI) writeError(w http.ResponseWriter, message string,
 
 // handleRunners Runners管理页面处理器
 func (s *Server) handleRunners(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -1214,7 +1215,7 @@ func (s *Server) handleRunners(w http.ResponseWriter, r *http.Request) {
 	dockerTasks := make([]interface{}, 0)
 
 	data := map[string]interface{}{
-		"AdminPrefix":   s.currentConfig().AdminPrefix,
+		"AdminPrefix":   cfg.AdminPrefix,
 		"DockerTasks":   dockerTasks,
 		"DockerEnabled": false, // Docker功能已移除
 	}
@@ -1226,6 +1227,7 @@ func (s *Server) handleRunners(w http.ResponseWriter, r *http.Request) {
 
 // handleGitServer Git Deploy Server管理页面处理器
 func (s *Server) handleGitServer(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -1238,9 +1240,9 @@ func (s *Server) handleGitServer(w http.ResponseWriter, r *http.Request) {
 	gitApps := s.gitServer.ListApps()
 
 	data := map[string]interface{}{
-		"AdminPrefix":         s.currentConfig().AdminPrefix,
+		"AdminPrefix":         cfg.AdminPrefix,
 		"GitApps":             gitApps,
-		"GitEnabled":          s.currentConfig().Runners.Git.Enabled,
+		"GitEnabled":          cfg.Runners.Git.Enabled,
 		"Title":               s.translator.T("git_deploy_server.title"),
 		"FunctionDescription": s.translator.T("git_deploy_server.function_description"),
 		"Description":         s.translator.T("git_deploy_server.description"),

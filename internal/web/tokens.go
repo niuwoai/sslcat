@@ -10,6 +10,7 @@ import (
 )
 
 func (s *Server) handleTokensPage(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -21,7 +22,7 @@ func (s *Server) handleTokensPage(w http.ResponseWriter, r *http.Request) {
 		escapedToken := html.EscapeString(t.Token)
 		escapedRole := html.EscapeString(string(t.Role))
 		escapedTime := html.EscapeString(t.CreatedAt.Format("2006-01-02 15:04:05"))
-		escapedAdminPrefix := html.EscapeString(s.currentConfig().AdminPrefix)
+		escapedAdminPrefix := html.EscapeString(cfg.AdminPrefix)
 
 		rows.WriteString(fmt.Sprintf(`<tr><td>%s</td><td>%s</td><td>%s</td><td>
 			<a class="btn btn-sm btn-outline-danger" href="%s/tokens/delete?token=%s" onclick="return confirm('确认删除该Token?')">删除</a>
@@ -45,11 +46,12 @@ func (s *Server) handleTokensPage(w http.ResponseWriter, r *http.Request) {
 			<tbody>%s</tbody></table>
 		</div></div>
 	</main></div></div></body></html>`,
-		s.generateSidebar(s.currentConfig().AdminPrefix, "tokens"), s.currentConfig().AdminPrefix, rows.String())
+		s.generateSidebar(cfg.AdminPrefix, "tokens"), cfg.AdminPrefix, rows.String())
 	w.Write([]byte(html))
 }
 
 func (s *Server) handleTokenGeneratePage(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -69,7 +71,7 @@ func (s *Server) handleTokenGeneratePage(w http.ResponseWriter, r *http.Request)
 			</div>
 			<button class="btn btn-primary" type="submit">生成</button>
 			<a class="btn btn-secondary" href="%s/tokens">返回</a>
-		</form></div></body></html>`, s.currentConfig().AdminPrefix)
+		</form></div></body></html>`, cfg.AdminPrefix)
 		return
 	}
 	if r.Method == "POST" {
@@ -80,7 +82,7 @@ func (s *Server) handleTokenGeneratePage(w http.ResponseWriter, r *http.Request)
 				http.Error(w, "生成Token失败: "+err.Error(), http.StatusInternalServerError)
 				return
 			}
-			http.Redirect(w, r, s.currentConfig().AdminPrefix+"/tokens", http.StatusFound)
+			http.Redirect(w, r, cfg.AdminPrefix+"/tokens", http.StatusFound)
 			return
 		}
 		http.Error(w, "role无效", http.StatusBadRequest)
@@ -90,6 +92,7 @@ func (s *Server) handleTokenGeneratePage(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleTokenDeleteAction(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -99,5 +102,5 @@ func (s *Server) handleTokenDeleteAction(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	_ = s.tokenStore.Delete(t)
-	http.Redirect(w, r, s.currentConfig().AdminPrefix+"/tokens", http.StatusFound)
+	http.Redirect(w, r, cfg.AdminPrefix+"/tokens", http.StatusFound)
 }

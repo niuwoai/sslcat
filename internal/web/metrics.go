@@ -8,6 +8,7 @@ import (
 
 // handleMetrics 处理 Prometheus 指标输出
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if r.Method != "GET" {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -260,13 +261,13 @@ sslcat_config_enabled{feature="image_optimization"} %d
 			}
 			return float64(imgOptOptimized) / float64(imgOptTotal)
 		}(),
-		map[bool]int{true: 1, false: 0}[s.currentConfig().Security.EnableCaptcha],
+		map[bool]int{true: 1, false: 0}[cfg.Security.EnableCaptcha],
 		0, // PoW功能已移除
-		map[bool]int{true: 1, false: 0}[s.currentConfig().Security.EnableDDOS],
-		map[bool]int{true: 1, false: 0}[s.currentConfig().Security.EnableWAF],
-		map[bool]int{true: 1, false: 0}[s.currentConfig().Security.EnableUAFilter],
-		map[bool]int{true: 1, false: 0}[s.currentConfig().Compression.Enabled],
-		map[bool]int{true: 1, false: 0}[s.currentConfig().ImageOptimization.Enabled])
+		map[bool]int{true: 1, false: 0}[cfg.Security.EnableDDOS],
+		map[bool]int{true: 1, false: 0}[cfg.Security.EnableWAF],
+		map[bool]int{true: 1, false: 0}[cfg.Security.EnableUAFilter],
+		map[bool]int{true: 1, false: 0}[cfg.Compression.Enabled],
+		map[bool]int{true: 1, false: 0}[cfg.ImageOptimization.Enabled])
 
 	// 添加监控器指标（如果启用）
 	if s.monitorManager != nil {

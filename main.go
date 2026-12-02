@@ -38,7 +38,7 @@ import (
 )
 
 var (
-	version = "2.4.42"
+	version = "2.5.0-rc4"
 	build   = "dev"
 )
 
@@ -368,7 +368,6 @@ func main() {
 	// Git Server / Runner 模块已下线：进程不再初始化 Git Server。
 	// 历史配置字段与持久化数据保留，但运行时不再启动相关服务。
 	webServer := web.NewServer(cfg, proxyManager, securityManager, sslManager, notificationIntegrator, version)
-	configWatcher.OnReloadGuard(webServer.LockConfigEdits)
 
 	// 将威胁情报管理器链接到 Web 服务器
 	webServer.SetThreatIntelManager(threatIntelManager)
@@ -400,7 +399,7 @@ func main() {
 		// 更新全局配置引用
 		cfg = newConfig
 		// 更新Web服务器的配置引用
-		webServer.ApplyReloadConfig(newConfig)
+		webServer.UpdateConfig(newConfig)
 
 		// 重新初始化日志系统（如果日志级别发生变化）
 		if newConfig.Server.LogLevel != "" {

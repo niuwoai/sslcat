@@ -15,9 +15,8 @@ import (
 	"time"
 	"unicode"
 
-	"golang.org/x/crypto/bcrypt"
-
 	"github.com/xurenlu/sslcat/internal/config"
+	"golang.org/x/crypto/bcrypt"
 )
 
 type adminRecoveryCodeRecord struct {
@@ -115,6 +114,7 @@ func (s *Server) ensureAdminRecoveryCode() error {
 }
 
 func (s *Server) handleAPIRecoverPassword(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -153,7 +153,7 @@ func (s *Server) handleAPIRecoverPassword(w http.ResponseWriter, r *http.Request
 	}
 
 	if s.sessionManager != nil {
-		s.sessionManager.DeleteUserSessions(s.currentConfig().Admin.Username)
+		s.sessionManager.DeleteUserSessions(cfg.Admin.Username)
 	}
 	s.audit("admin_password_recovered", s.getClientIP(r))
 
@@ -166,7 +166,7 @@ func (s *Server) handleAPIRecoverPassword(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	http.Redirect(w, r, s.currentConfig().AdminPrefix+"/login?recovered=1", http.StatusFound)
+	http.Redirect(w, r, cfg.AdminPrefix+"/login?recovered=1", http.StatusFound)
 }
 
 func (s *Server) resetAdminPasswordWithRecoveryCode(code, newPassword string) error {
@@ -254,6 +254,7 @@ func (s *Server) writeRecoveryError(w http.ResponseWriter, wantsJSON bool, statu
 }
 
 func (s *Server) renderRecoverHelp(w http.ResponseWriter) {
+	cfg := s.configSnapshot()
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	data := recoverPageData{
 		Title:           s.translator.T("recover.title"),
@@ -270,7 +271,7 @@ func (s *Server) renderRecoverHelp(w http.ResponseWriter) {
 		ConfirmPassword: s.translator.T("recover.confirm_password"),
 		ResetSubmit:     s.translator.T("recover.reset_submit"),
 		BackToLogin:     s.translator.T("recover.back_to_login"),
-		AdminPrefix:     s.currentConfig().AdminPrefix,
+		AdminPrefix:     cfg.AdminPrefix,
 	}
 	if err := recoverPageTemplate.Execute(w, data); err != nil {
 		s.log.Errorf("Failed to render recovery page: %v", err)
@@ -409,13 +410,14 @@ func (s *Server) saveAdminRecoveryCodes(records []adminRecoveryCodeRecord) error
 }
 
 func (s *Server) writeRecoveryPlaintextFile(code string) error {
+	cfg := s.configSnapshot()
 	body := fmt.Sprintf(`SSLcat administrator recovery code
 Generated at: %s
 Code: %s
 
 This file contains a one-time secret. Store it safely. After it is used, SSLcat will invalidate it and generate a new recovery code file.
 Recovery URL: %s/help/recover
-`, time.Now().UTC().Format(time.RFC3339), code, s.currentConfig().AdminPrefix)
+`, time.Now().UTC().Format(time.RFC3339), code, cfg.AdminPrefix)
 	return writeSensitiveFileAtomically(s.recoveryCodePlaintextFile(), []byte(body), 0600)
 }
 
@@ -427,34 +429,37 @@ func (s *Server) recoveryCodePlaintextFile() string {
 	return filepath.Join(s.adminSecretDir(), "admin.recovery-code.txt")
 }
 
-func adminSecretDirForConfig(cfg *config.Config) string {
-	if cfg != nil && cfg.Admin.PasswordFile != "" {
-		return filepath.Dir(cfg.Admin.PasswordFile)
+func (s *Server) adminSecretDir() string {
+	if s.config != nil && s.config.Admin.PasswordFile != "" {
+		return filepath.Dir(s.config.Admin.PasswordFile)
 	}
-	if cfg != nil && cfg.Server.DataDir != "" {
-		return cfg.Server.DataDir
+	if s.config != nil && s.config.Server.DataDir != "" {
+		return s.config.Server.DataDir
 	}
 	return "./data"
 }
 
-func (s *Server) adminSecretDir() string {
-	return adminSecretDirForConfig(s.currentConfig())
-}
-
-func (s *Server) writeAdminPassword(candidate *config.Config, newPassword string) error {
+func (s *Server) writeAdminPassword(newPassword string) error {
 	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
 	if err != nil {
 		return fmt.Errorf("密码加密失败: %w", err)
 	}
 
-	if candidate.Admin.PasswordFile == "" {
-		candidate.Admin.PasswordFile = filepath.Join(adminSecretDirForConfig(candidate), "admin.pass")
+	// 先写文件再改配置：配置只记录密码文件路径，路径变化必须走事务，
+	// 否则热重载会用旧配置覆盖这次对运行配置的直接修改。
+	passwordFile := s.configSnapshot().Admin.PasswordFile
+	if passwordFile == "" {
+		passwordFile = filepath.Join(s.adminSecretDir(), "admin.pass")
 	}
-	if err := writeSensitiveFileAtomically(candidate.Admin.PasswordFile, append(hashedPassword, '\n'), 0600); err != nil {
+	if err := writeSensitiveFileAtomically(passwordFile, append(hashedPassword, '\n'), 0600); err != nil {
 		return fmt.Errorf("写入密码文件失败: %w", err)
 	}
-	candidate.Admin.Password = ""
-	return nil
+
+	return s.updateConfig(func(current *config.Config) error {
+		current.Admin.PasswordFile = passwordFile
+		current.Admin.Password = ""
+		return nil
+	})
 }
 
 func writeSensitiveFileAtomically(targetPath string, data []byte, perm os.FileMode) error {

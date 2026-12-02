@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"github.com/xurenlu/sslcat/internal/config"
 	"net/http"
 	"time"
 
@@ -54,9 +55,8 @@ func (s *Server) handleAPIMonitoringConfig(w http.ResponseWriter, r *http.Reques
 	}
 
 	if r.Method == "GET" {
-		s.staticSitesMu.Lock()
-		cfg := s.config.Monitoring
-		s.staticSitesMu.Unlock()
+		// 获取配置
+		cfg := s.configSnapshot().Monitoring
 		metricsCfg := cfg.MetricsStorage
 		response := MonitoringConfigResponse{
 			Enabled:                  cfg.Enabled,
@@ -95,14 +95,9 @@ func (s *Server) handleAPIMonitoringConfig(w http.ResponseWriter, r *http.Reques
 			return
 		}
 
-		s.configEditMu.Lock()
-		defer s.configEditMu.Unlock()
-		candidate, err := cloneConfigForMutate(s.config)
-		if err != nil {
-			s.writeErrorResponse(w, http.StatusInternalServerError, "Failed to prepare config")
-			return
-		}
-		cfg := candidate.Monitoring
+		// 验证和更新配置
+		snapshot := s.configSnapshot()
+		cfg := snapshot.Monitoring
 
 		// 基础监控配置
 		if req.MemoryMaxUsagePercent > 0 {
@@ -202,15 +197,14 @@ func (s *Server) handleAPIMonitoringConfig(w http.ResponseWriter, r *http.Reques
 			metricsCfg.RetentionDays = req.MetricsStorageRetentionDays
 		}
 		cfg.MetricsStorage = metricsCfg
-		candidate.Monitoring = cfg
+		snapshot.Monitoring = cfg
 
-		if err := candidate.Save(candidate.ConfigFile); err != nil {
+		// 保存配置到文件
+		if err := s.updateConfig(func(current *config.Config) error { *current = *snapshot; return nil }); err != nil {
 			s.log.Errorf("保存监控配置失败: %v", err)
 			s.writeErrorResponse(w, http.StatusInternalServerError, "Failed to save config")
 			return
 		}
-
-		s.updateConfigLocked(candidate)
 
 		// 更新运行时监控管理器
 		if s.monitorManager != nil {
@@ -334,7 +328,7 @@ func (s *Server) handleAPIMonitoringWatchdogRestart(w http.ResponseWriter, r *ht
 		return
 	}
 
-	cfg := s.currentConfig().Monitoring
+	cfg := s.configSnapshot().Monitoring
 	if !cfg.WatchdogEnabled {
 		s.writeErrorResponse(w, http.StatusBadRequest, "Watchdog is not enabled")
 		return

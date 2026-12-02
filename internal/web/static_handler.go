@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -20,52 +19,18 @@ import (
 
 // StaticFileHandler 静态文件处理器
 type StaticFileHandler struct {
-	// config 以原子指针保存，热重载时整体替换，避免请求路径继续使用旧配置
-	config atomic.Pointer[config.Config]
-	log    *logrus.Entry
-
+	config       *config.Config
+	log          *logrus.Entry
 	mimeDetector *cache.MIMEDetector
-
-	// staticSites 提供静态站点配置快照（由 Server 注入），
-	// 未注入时回退到当前配置，行为与改动前一致。
-	staticSites func() []config.StaticSite
 }
 
 // NewStaticFileHandler 创建静态文件处理器
 func NewStaticFileHandler(cfg *config.Config) *StaticFileHandler {
-	handler := &StaticFileHandler{
+	return &StaticFileHandler{
+		config:       cfg,
 		log:          logrus.WithFields(logrus.Fields{"component": "static_handler"}),
 		mimeDetector: cache.NewMIMEDetector(),
 	}
-	handler.config.Store(cfg)
-	return handler
-}
-
-// UpdateConfig 更新处理器使用的配置（热重载时调用）。
-func (h *StaticFileHandler) UpdateConfig(cfg *config.Config) {
-	h.config.Store(cfg)
-}
-
-// SetStaticSitesProvider 注入静态站点配置快照来源，
-// 使处理器始终使用 Server 当前发布的静态站点配置，而不是创建时的旧配置。
-func (h *StaticFileHandler) SetStaticSitesProvider(provider func() []config.StaticSite) {
-	h.staticSites = provider
-}
-
-// currentConfig 返回处理器当前使用的配置（可能为 nil）。
-func (h *StaticFileHandler) currentConfig() *config.Config {
-	return h.config.Load()
-}
-
-// staticSiteList 返回静态站点配置快照。
-func (h *StaticFileHandler) staticSiteList() []config.StaticSite {
-	if h.staticSites != nil {
-		return h.staticSites()
-	}
-	if cfg := h.currentConfig(); cfg != nil {
-		return cfg.StaticSites
-	}
-	return nil
 }
 
 // ServeFile 智能服务静态文件
@@ -251,7 +216,7 @@ func (h *StaticFileHandler) setCustomHeaders(w http.ResponseWriter, r *http.Requ
 		host = host[:idx]
 	}
 
-	for _, site := range h.staticSiteList() {
+	for _, site := range h.config.StaticSites {
 		if !site.Enabled {
 			continue
 		}
@@ -353,8 +318,7 @@ func (h *StaticFileHandler) shouldCompress(filePath string, fileSize int64, cont
 // serveWithCompression 使用压缩方式服务文件
 func (h *StaticFileHandler) serveWithCompression(w http.ResponseWriter, r *http.Request, file *os.File, fileInfo os.FileInfo) error {
 	// 检查是否有压缩器可用
-	cfg := h.currentConfig()
-	if cfg != nil && cfg.Compression.Enabled {
+	if h.config.Compression.Enabled {
 		// 使用配置的压缩器进行流式压缩
 		acceptEncoding := r.Header.Get("Accept-Encoding")
 		contentType := w.Header().Get("Content-Type")

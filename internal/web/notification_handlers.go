@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/xurenlu/sslcat/internal/config"
 	"net/http"
 	"os"
 	"strconv"
@@ -170,13 +171,14 @@ func (s *Server) handleNotificationTestChannels(w http.ResponseWriter, r *http.R
 
 // handleNotificationConfig 获取通知配置
 func (s *Server) handleNotificationConfig(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.authorizeAPI(w, r, false) { // 需要写权限
 		return
 	}
 
 	if r.Method == "GET" {
 		// 返回当前通知配置
-		config := s.currentConfig().Notification
+		config := cfg.Notification
 
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{
@@ -195,48 +197,35 @@ func (s *Server) handleNotificationConfig(w http.ResponseWriter, r *http.Request
 			return
 		}
 
-		// 整个编辑事务在锁内完成：克隆当前配置为候选，只改副本，
-		// 保存成功后才发布，失败时共享配置与通知管理器保持原状。
-		s.configEditMu.Lock()
-		defer s.configEditMu.Unlock()
-
-		candidate, err := cloneConfigForMutate(s.config)
-		if err != nil {
-			s.log.Errorf("克隆通知配置失败: %v", err)
-			http.Error(w, "读取配置失败", http.StatusInternalServerError)
-			return
-		}
-		notificationConfig := &candidate.Notification
-
 		// 更新最小通知级别
 		if updateConfig.MinNotificationLevel != "" {
-			notificationConfig.MinNotificationLevel = updateConfig.MinNotificationLevel
+			cfg.Notification.MinNotificationLevel = updateConfig.MinNotificationLevel
 		}
 
 		// 更新邮件配置
 		if emailConfig, exists := updateConfig.Channels["email"]; exists {
 			if enabled, ok := emailConfig["enabled"].(bool); ok {
-				notificationConfig.Channels.Email.Enabled = enabled
+				cfg.Notification.Channels.Email.Enabled = enabled
 			}
 			// 邮件发送方式
 			if method, ok := emailConfig["method"].(string); ok {
-				notificationConfig.Channels.Email.Method = method
+				cfg.Notification.Channels.Email.Method = method
 			}
 			// SMTP 配置
 			if host, ok := emailConfig["smtp_host"].(string); ok {
-				notificationConfig.Channels.Email.SMTPHost = host
+				cfg.Notification.Channels.Email.SMTPHost = host
 			}
 			if port, ok := emailConfig["smtp_port"].(float64); ok {
-				notificationConfig.Channels.Email.SMTPPort = int(port)
+				cfg.Notification.Channels.Email.SMTPPort = int(port)
 			}
 			if username, ok := emailConfig["username"].(string); ok {
-				notificationConfig.Channels.Email.Username = username
+				cfg.Notification.Channels.Email.Username = username
 			}
 			if password, ok := emailConfig["password"].(string); ok {
-				notificationConfig.Channels.Email.Password = password
+				cfg.Notification.Channels.Email.Password = password
 			}
 			if from, ok := emailConfig["from"].(string); ok {
-				notificationConfig.Channels.Email.From = from
+				cfg.Notification.Channels.Email.From = from
 			}
 			if to, ok := emailConfig["to"].([]interface{}); ok {
 				var toList []string
@@ -245,57 +234,57 @@ func (s *Server) handleNotificationConfig(w http.ResponseWriter, r *http.Request
 						toList = append(toList, str)
 					}
 				}
-				notificationConfig.Channels.Email.To = toList
+				cfg.Notification.Channels.Email.To = toList
 			}
 			if useTLS, ok := emailConfig["use_tls"].(bool); ok {
-				notificationConfig.Channels.Email.UseTLS = useTLS
+				cfg.Notification.Channels.Email.UseTLS = useTLS
 			}
 			// Sendmail 配置
 			if sendmailCommand, ok := emailConfig["sendmail_command"].(string); ok {
-				notificationConfig.Channels.Email.SendmailCommand = sendmailCommand
+				cfg.Notification.Channels.Email.SendmailCommand = sendmailCommand
 			}
 			if sendmailArgs, ok := emailConfig["sendmail_args"].(string); ok {
-				notificationConfig.Channels.Email.SendmailArgs = sendmailArgs
+				cfg.Notification.Channels.Email.SendmailArgs = sendmailArgs
 			}
 			// Resend 配置
 			if resendAPIKey, ok := emailConfig["resend_api_key"].(string); ok {
-				notificationConfig.Channels.Email.ResendAPIKey = resendAPIKey
+				cfg.Notification.Channels.Email.ResendAPIKey = resendAPIKey
 			}
 			if resendFrom, ok := emailConfig["resend_from"].(string); ok {
-				notificationConfig.Channels.Email.ResendFrom = resendFrom
+				cfg.Notification.Channels.Email.ResendFrom = resendFrom
 			}
 			if resendTo, ok := emailConfig["resend_to"].(string); ok {
-				notificationConfig.Channels.Email.ResendTo = resendTo
+				cfg.Notification.Channels.Email.ResendTo = resendTo
 			}
 			// Mailgun 配置
 			if mailgunAPIKey, ok := emailConfig["mailgun_api_key"].(string); ok {
-				notificationConfig.Channels.Email.MailgunAPIKey = mailgunAPIKey
+				cfg.Notification.Channels.Email.MailgunAPIKey = mailgunAPIKey
 			}
 			if mailgunDomain, ok := emailConfig["mailgun_domain"].(string); ok {
-				notificationConfig.Channels.Email.MailgunDomain = mailgunDomain
+				cfg.Notification.Channels.Email.MailgunDomain = mailgunDomain
 			}
 			if mailgunFrom, ok := emailConfig["mailgun_from"].(string); ok {
-				notificationConfig.Channels.Email.MailgunFrom = mailgunFrom
+				cfg.Notification.Channels.Email.MailgunFrom = mailgunFrom
 			}
 			if mailgunTo, ok := emailConfig["mailgun_to"].(string); ok {
-				notificationConfig.Channels.Email.MailgunTo = mailgunTo
+				cfg.Notification.Channels.Email.MailgunTo = mailgunTo
 			}
 			// SendGrid 配置
 			if sendgridAPIKey, ok := emailConfig["sendgrid_api_key"].(string); ok {
-				notificationConfig.Channels.Email.SendGridAPIKey = sendgridAPIKey
+				cfg.Notification.Channels.Email.SendGridAPIKey = sendgridAPIKey
 			}
 			if sendgridFrom, ok := emailConfig["sendgrid_from"].(string); ok {
-				notificationConfig.Channels.Email.SendGridFrom = sendgridFrom
+				cfg.Notification.Channels.Email.SendGridFrom = sendgridFrom
 			}
 			if sendgridTo, ok := emailConfig["sendgrid_to"].(string); ok {
-				notificationConfig.Channels.Email.SendGridTo = sendgridTo
+				cfg.Notification.Channels.Email.SendGridTo = sendgridTo
 			}
 		}
 
 		// 更新Webhook配置（包括Slack、企业微信、飞书等）
 		if webhookConfig, exists := updateConfig.Channels["webhook"]; exists {
 			if enabled, ok := webhookConfig["enabled"].(bool); ok {
-				notificationConfig.Channels.Webhook.Enabled = enabled
+				cfg.Notification.Channels.Webhook.Enabled = enabled
 			}
 			// 支持多个URL
 			if urls, ok := webhookConfig["urls"].([]interface{}); ok {
@@ -305,18 +294,18 @@ func (s *Server) handleNotificationConfig(w http.ResponseWriter, r *http.Request
 						urlList = append(urlList, str)
 					}
 				}
-				notificationConfig.Channels.Webhook.URLs = urlList
+				cfg.Notification.Channels.Webhook.URLs = urlList
 				// 为了向后兼容，也设置单个URL（使用第一个）
 				if len(urlList) > 0 {
-					notificationConfig.Channels.Webhook.URL = urlList[0]
+					cfg.Notification.Channels.Webhook.URL = urlList[0]
 				}
 			}
 			// 向后兼容单个URL
 			if url, ok := webhookConfig["url"].(string); ok && url != "" {
-				notificationConfig.Channels.Webhook.URL = url
+				cfg.Notification.Channels.Webhook.URL = url
 				// 如果没有URLs数组，则创建一个
-				if len(notificationConfig.Channels.Webhook.URLs) == 0 {
-					notificationConfig.Channels.Webhook.URLs = []string{url}
+				if len(cfg.Notification.Channels.Webhook.URLs) == 0 {
+					cfg.Notification.Channels.Webhook.URLs = []string{url}
 				}
 			}
 			if headers, ok := webhookConfig["headers"].(map[string]interface{}); ok {
@@ -326,35 +315,35 @@ func (s *Server) handleNotificationConfig(w http.ResponseWriter, r *http.Request
 						headerMap[k] = str
 					}
 				}
-				notificationConfig.Channels.Webhook.Headers = headerMap
+				cfg.Notification.Channels.Webhook.Headers = headerMap
 			}
 			if timeout, ok := webhookConfig["timeout"].(float64); ok {
-				notificationConfig.Channels.Webhook.Timeout = int(timeout)
+				cfg.Notification.Channels.Webhook.Timeout = int(timeout)
 			}
 		}
 
 		// 如果环境变量存在，清空配置文件中的敏感字段，避免泄露
 		if os.Getenv("RESEND_API_KEY") != "" {
-			notificationConfig.Channels.Email.ResendAPIKey = ""
+			cfg.Notification.Channels.Email.ResendAPIKey = ""
 		}
 		if os.Getenv("MAILGUN_API_KEY") != "" {
-			notificationConfig.Channels.Email.MailgunAPIKey = ""
+			cfg.Notification.Channels.Email.MailgunAPIKey = ""
 		}
 		if os.Getenv("SENDGRID_API_KEY") != "" {
-			notificationConfig.Channels.Email.SendGridAPIKey = ""
+			cfg.Notification.Channels.Email.SendGridAPIKey = ""
 		}
 		if os.Getenv("NOTIFICATION_SMTP_PASSWORD") != "" {
-			notificationConfig.Channels.Email.Password = ""
+			cfg.Notification.Channels.Email.Password = ""
 		}
 
-		// 保存配置候选到文件；失败则不发布，通知管理器继续使用旧配置
-		if err := candidate.Save(candidate.ConfigFile); err != nil {
+		// 保存配置到文件
+		if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 			http.Error(w, fmt.Sprintf("保存配置失败: %v", err), http.StatusInternalServerError)
 			return
 		}
 
-		// 保存成功后发布候选配置，并让通知管理器立即使用新配置
-		s.publishSensitiveConfigLocked(candidate)
+		// 重新加载通知管理器配置，使新配置立即生效
+		s.notificationIntegrator.ReloadFromConfig(s.config.Notification)
 
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{

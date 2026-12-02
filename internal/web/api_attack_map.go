@@ -126,11 +126,11 @@ func (s *Server) convertToMapData(attacks []*waf.AttackEvent) []*AttackMapData {
 		data, exists := locationMap[key]
 		if !exists {
 			data = &AttackMapData{
-				SourceIP:    attack.ClientIP,
-				AttackType:  string(attack.RuleType),
-				Count:       0,
-				LastSeen:    attack.Timestamp,
-				Blocked:     attack.Blocked,
+				SourceIP:   attack.ClientIP,
+				AttackType: string(attack.RuleType),
+				Count:      0,
+				LastSeen:   attack.Timestamp,
+				Blocked:    attack.Blocked,
 				// TODO: 添加 GeoIP 支持
 				Country:     "Unknown",
 				CountryCode: "--",
@@ -163,12 +163,12 @@ func (s *Server) convertToMapData(attacks []*waf.AttackEvent) []*AttackMapData {
 // getAttackStatistics 获取攻击统计
 func (s *Server) getAttackStatistics(hours int) map[string]interface{} {
 	stats := map[string]interface{}{
-		"total_attacks":  0,
+		"total_attacks":   0,
 		"blocked_attacks": 0,
-		"by_type":        make(map[string]int),
-		"by_country":     make(map[string]int),
-		"top_ips":        make([]map[string]interface{}, 0),
-		"time_range":     map[string]interface{}{
+		"by_type":         make(map[string]int),
+		"by_country":      make(map[string]int),
+		"top_ips":         make([]map[string]interface{}, 0),
+		"time_range": map[string]interface{}{
 			"hours": hours,
 			"start": time.Now().Add(-time.Duration(hours) * time.Hour),
 			"end":   time.Now(),
@@ -185,7 +185,7 @@ func (s *Server) handleAttackMapConfig(w http.ResponseWriter, r *http.Request) {
 	case "GET":
 		enabled := s.securityEventHub != nil
 		s.sendJSON(w, map[string]interface{}{
-			"enabled": enabled,
+			"enabled":       enabled,
 			"websocket_url": "/api/attack-map/ws",
 		})
 	case "POST":

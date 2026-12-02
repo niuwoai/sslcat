@@ -56,7 +56,8 @@ func (s *Server) hasValidCertificate(domain string) bool {
 
 // shouldEnableHTTP3ForHost 检查是否应该为指定域名启用 HTTP/3
 func (s *Server) shouldEnableHTTP3ForHost(host string) bool {
-	if !s.currentConfig().Server.HTTP3Enabled {
+	cfg := s.configSnapshot()
+	if !cfg.Server.HTTP3Enabled {
 		return s.checkSiteLevelHTTP3Override(host, true)
 	}
 	if s.checkSiteLevelHTTP3Override(host, false) {
@@ -67,8 +68,9 @@ func (s *Server) shouldEnableHTTP3ForHost(host string) bool {
 
 // checkSiteLevelHTTP3Override 检查站点级 HTTP/3 覆盖配置
 func (s *Server) checkSiteLevelHTTP3Override(host string, lookForEnabled bool) bool {
+	cfg := s.configSnapshot()
 	host = strings.ToLower(host)
-	for _, rule := range s.currentConfig().Proxy.Rules {
+	for _, rule := range cfg.Proxy.Rules {
 		if !rule.Enabled {
 			continue
 		}
@@ -84,7 +86,7 @@ func (s *Server) checkSiteLevelHTTP3Override(host string, lookForEnabled bool) b
 			break
 		}
 	}
-	for _, site := range s.staticSitesSnapshot() {
+	for _, site := range cfg.StaticSites {
 		if !site.Enabled {
 			continue
 		}
@@ -100,7 +102,7 @@ func (s *Server) checkSiteLevelHTTP3Override(host string, lookForEnabled bool) b
 			break
 		}
 	}
-	for _, site := range s.currentConfig().PHPSites {
+	for _, site := range cfg.PHPSites {
 		if !site.Enabled {
 			continue
 		}
@@ -148,6 +150,7 @@ func (s *Server) domainMatchesCert(domain string, cert *x509.Certificate) bool {
 //     从而避免最左端被伪造。
 //   - 无效 IP 一律拒绝；无法解析的 RemoteAddr 原样兜底返回。
 func (s *Server) getClientIP(r *http.Request) string {
+	cfg := s.configSnapshot()
 	remoteIP := remoteHostIP(r.RemoteAddr)
 	// 直接对端 IP 无效：不信任任何转发头，返回原始 host 兜底。
 	if net.ParseIP(remoteIP) == nil {
@@ -159,7 +162,7 @@ func (s *Server) getClientIP(r *http.Request) string {
 		return remoteIP
 	}
 
-	header := strings.ToLower(strings.TrimSpace(s.currentConfig().Server.TrustedProxyHeader))
+	header := strings.ToLower(strings.TrimSpace(cfg.Server.TrustedProxyHeader))
 	switch header {
 	case "", "x-forwarded-for":
 		if ip := s.parseXFF(strings.Join(r.Header.Values("X-Forwarded-For"), ",")); ip != "" {
@@ -201,11 +204,12 @@ func parseForwardedIP(v string) string {
 // isTrustedProxy 判断给定 IP 是否命中 server.trusted_proxies（IP 或 CIDR）。
 // 空列表（默认）不信任任何来源。无效条目被忽略。
 func (s *Server) isTrustedProxy(ip string) bool {
+	cfg := s.configSnapshot()
 	parsed := net.ParseIP(ip)
 	if parsed == nil {
 		return false
 	}
-	for _, entry := range s.currentConfig().Server.TrustedProxies {
+	for _, entry := range cfg.Server.TrustedProxies {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
 			continue
@@ -318,6 +322,7 @@ func (s *Server) isStrictBotUserAgent(ua string) bool {
 }
 
 func (s *Server) getCurrentUser(r *http.Request) *User {
+	cfg := s.configSnapshot()
 	session, exists := s.sessionManager.GetSessionFromRequest(r)
 	if !exists {
 		return nil
@@ -326,7 +331,7 @@ func (s *Server) getCurrentUser(r *http.Request) *User {
 	if err == nil {
 		return user
 	}
-	if session.Username == s.currentConfig().Admin.Username {
+	if session.Username == cfg.Admin.Username {
 		return &User{
 			Username: session.Username,
 			Role:     session.Role,
@@ -338,6 +343,7 @@ func (s *Server) getCurrentUser(r *http.Request) *User {
 }
 
 func (s *Server) getSystemStats() map[string]interface{} {
+	cfg := s.configSnapshot()
 	proxyStats := s.proxyManager.GetProxyStats()
 	uptime := time.Since(s.startTime)
 
@@ -385,12 +391,12 @@ func (s *Server) getSystemStats() map[string]interface{} {
 
 	ver := strings.TrimPrefix(s.version, "v")
 	return map[string]interface{}{
-		"activeRules":     len(s.currentConfig().Proxy.Rules),
+		"activeRules":     len(cfg.Proxy.Rules),
 		"cachedProxies":   totalRequests,
 		"publicIP":        publicIP,
 		"goVersion":       runtime.Version(),
 		"version":         ver,
-		"ActiveRules":     len(s.currentConfig().Proxy.Rules),
+		"ActiveRules":     len(cfg.Proxy.Rules),
 		"CachedProxies":   getInt64("cached_proxies", 0),
 		"TotalRequests":   totalRequests,
 		"ErrorRate":       getFloat64("error_rate", 0),
@@ -420,8 +426,9 @@ func (s *Server) formatDuration(d time.Duration) string {
 
 // audit 简单审计：写入 data/audit.log 为 JSON Lines
 func (s *Server) audit(action, detail string) {
+	cfg := s.configSnapshot()
 	t := time.Now().Format(time.RFC3339)
-	rec := map[string]string{"time": t, "user": s.currentConfig().Admin.Username, "action": action, "detail": detail}
+	rec := map[string]string{"time": t, "user": cfg.Admin.Username, "action": action, "detail": detail}
 	b, _ := json.Marshal(rec)
 	_ = os.MkdirAll("./data", 0755)
 	if s.auditRotator != nil {
@@ -562,13 +569,14 @@ func (s *Server) handleFavicon(w http.ResponseWriter, r *http.Request) {
 
 // findMatchingProxyRule 查找匹配的转发规则
 func (s *Server) findMatchingProxyRule(r *http.Request) *config.ProxyRule {
+	cfg := s.configSnapshot()
 	host := r.Host
 	path := r.URL.Path
 	if idx := strings.Index(host, ":"); idx != -1 {
 		host = host[:idx]
 	}
-	for i := range s.currentConfig().Proxy.Rules {
-		rule := &s.currentConfig().Proxy.Rules[i]
+	for i := range cfg.Proxy.Rules {
+		rule := &cfg.Proxy.Rules[i]
 		if !rule.Enabled {
 			continue
 		}
@@ -628,6 +636,7 @@ func (s *Server) findMatchingProxyRule(r *http.Request) *config.ProxyRule {
 
 // getAccessLogConfig 返回当前请求是否记录访问日志及使用的路径
 func (s *Server) getAccessLogConfig(r *http.Request, matchedRule *config.ProxyRule) (enabled bool, path string) {
+	cfg := s.configSnapshot()
 	host := r.Host
 	if idx := strings.Index(host, ":"); idx >= 0 {
 		host = host[:idx]
@@ -639,9 +648,10 @@ func (s *Server) getAccessLogConfig(r *http.Request, matchedRule *config.ProxyRu
 		if matchedRule.AccessLogPath != "" {
 			return true, matchedRule.AccessLogPath
 		}
-		return s.currentConfig().Server.AccessLogEnabled, ""
+		return cfg.Server.AccessLogEnabled, ""
 	}
-	for _, site := range s.staticSitesSnapshot() {
+	for i := range cfg.StaticSites {
+		site := &cfg.StaticSites[i]
 		if !site.Enabled {
 			continue
 		}
@@ -654,10 +664,10 @@ func (s *Server) getAccessLogConfig(r *http.Request, matchedRule *config.ProxyRu
 		if site.AccessLogPath != "" {
 			return true, site.AccessLogPath
 		}
-		return s.currentConfig().Server.AccessLogEnabled, ""
+		return cfg.Server.AccessLogEnabled, ""
 	}
-	for i := range s.currentConfig().PHPSites {
-		site := &s.currentConfig().PHPSites[i]
+	for i := range cfg.PHPSites {
+		site := &cfg.PHPSites[i]
 		if !site.Enabled {
 			continue
 		}
@@ -670,12 +680,13 @@ func (s *Server) getAccessLogConfig(r *http.Request, matchedRule *config.ProxyRu
 		if site.AccessLogPath != "" {
 			return true, site.AccessLogPath
 		}
-		return s.currentConfig().Server.AccessLogEnabled, ""
+		return cfg.Server.AccessLogEnabled, ""
 	}
-	return s.currentConfig().Server.AccessLogEnabled, ""
+	return cfg.Server.AccessLogEnabled, ""
 }
 
 func (s *Server) getOrCreateAccessLogger(logPath string) *logger.AccessLogger {
+	cfg := s.configSnapshot()
 	if logPath == "" {
 		return nil
 	}
@@ -691,7 +702,7 @@ func (s *Server) getOrCreateAccessLogger(logPath string) *logger.AccessLogger {
 		return al
 	}
 	format := logger.FormatNginx
-	switch strings.ToLower(s.currentConfig().Server.AccessLogFormat) {
+	switch strings.ToLower(cfg.Server.AccessLogFormat) {
 	case "apache":
 		format = logger.FormatApache
 	case "json":
@@ -702,11 +713,11 @@ func (s *Server) getOrCreateAccessLogger(logPath string) *logger.AccessLogger {
 		s.log.Warnf("创建站点访问日志记录器失败 path=%s: %v", logPath, err)
 		return nil
 	}
-	if s.currentConfig().Server.AccessLogMaxSize > 0 {
-		newAl.SetMaxSize(s.currentConfig().Server.AccessLogMaxSize)
+	if cfg.Server.AccessLogMaxSize > 0 {
+		newAl.SetMaxSize(cfg.Server.AccessLogMaxSize)
 	}
-	if s.currentConfig().Server.AccessLogMaxFiles > 0 {
-		newAl.SetMaxFiles(s.currentConfig().Server.AccessLogMaxFiles)
+	if cfg.Server.AccessLogMaxFiles > 0 {
+		newAl.SetMaxFiles(cfg.Server.AccessLogMaxFiles)
 	}
 	s.accessLoggers[logPath] = newAl
 	return newAl

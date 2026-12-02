@@ -37,6 +37,7 @@ func (s *Server) SetupConfigReload(configWatcher *config.ConfigWatcher, reloadMa
 
 // setupMLSystem 初始化 ML/AI 异常检测系统
 func (s *Server) setupMLSystem() {
+	cfg := s.configSnapshot()
 	s.log.Info("Initializing ML/AI anomaly detection system")
 
 	s.mlAPIHandler = NewMLAPIHandler()
@@ -45,7 +46,7 @@ func (s *Server) setupMLSystem() {
 
 	s.mlSampler = ml.NewRequestSampler(s.mlFeatureExtractor, 5000)
 
-	dataDir := s.config.Server.DataDir
+	dataDir := cfg.Server.DataDir
 	if dataDir == "" {
 		dataDir = "./data"
 	}
@@ -70,7 +71,7 @@ func (s *Server) setupMLSystem() {
 		s.log.WithError(err).Warn("Failed to load persisted ML model")
 	}
 
-	mlConfig := s.config.AISecurity.MLInference
+	mlConfig := cfg.AISecurity.MLInference
 
 	workerSize := mlConfig.WorkerPoolSize
 	if workerSize <= 0 {
@@ -106,7 +107,7 @@ func (s *Server) setupMLSystem() {
 		s.mlLastTrainingMu.Unlock()
 	})
 
-	prefix := s.config.AdminPrefix + "/api/ml"
+	prefix := cfg.AdminPrefix + "/api/ml"
 	s.mux.HandleFunc(prefix+"/train", s.handleMLTrain)
 	s.mux.HandleFunc(prefix+"/stats", s.handleMLStats)
 	s.mux.HandleFunc(prefix+"/predict", s.handleMLPredict)
@@ -126,7 +127,8 @@ func (s *Server) setupMLSystem() {
 
 // setupHTTP2ControlRoutes 设置 HTTP/2 控制 API 路由
 func (s *Server) setupHTTP2ControlRoutes() {
-	prefix := s.config.AdminPrefix + "/api/http2"
+	cfg := s.configSnapshot()
+	prefix := cfg.AdminPrefix + "/api/http2"
 	s.mux.HandleFunc(prefix+"/status", s.handleHTTP2Status)
 	s.mux.HandleFunc(prefix+"/enable", s.handleHTTP2Enable)
 	s.mux.HandleFunc(prefix+"/disable", s.handleHTTP2Disable)
@@ -143,7 +145,8 @@ func (s *Server) StopMLSystem() {
 
 // setupConfigVersionRoutes 设置配置版本管理API路由
 func (s *Server) setupConfigVersionRoutes() {
-	prefix := s.config.AdminPrefix + "/api/config/versions"
+	cfg := s.configSnapshot()
+	prefix := cfg.AdminPrefix + "/api/config/versions"
 	s.mux.HandleFunc(prefix, s.handleAPIConfigVersionList)
 	s.mux.HandleFunc(prefix+"/get", s.handleAPIConfigVersionGet)
 	s.mux.HandleFunc(prefix+"/create", s.handleAPIConfigVersionCreate)
@@ -159,56 +162,13 @@ func (s *Server) setupConfigVersionRoutes() {
 	s.log.Info("Config version management API routes registered")
 }
 
-// currentConfig 返回已发布的只读运行配置；测试直接构造 Server 时在编辑锁下读取初始配置。
-func (s *Server) currentConfig() *config.Config {
-	if cfg := s.runtimeConfig.Load(); cfg != nil {
-		return cfg
-	}
-	s.configEditMu.Lock()
-	defer s.configEditMu.Unlock()
-	if cfg := s.runtimeConfig.Load(); cfg != nil {
-		return cfg
-	}
-	return s.config
-}
-
-// LockConfigEdits 让文件重载与管理 API 的配置保存按相同顺序执行。
-func (s *Server) LockConfigEdits() func() {
-	s.configEditMu.Lock()
-	return s.configEditMu.Unlock
-}
-
-// ApplyReloadConfig 在持有 LockConfigEdits 返回的锁时发布重载配置。
-func (s *Server) ApplyReloadConfig(newConfig *config.Config) {
-	s.updateConfigLocked(newConfig)
-}
-
 // UpdateConfig 更新服务器配置（热重载时调用）
 func (s *Server) UpdateConfig(newConfig *config.Config) {
-	s.configEditMu.Lock()
-	defer s.configEditMu.Unlock()
-	s.updateConfigLocked(newConfig)
-}
-
-func (s *Server) updateConfigLocked(newConfig *config.Config) {
 	s.log.Info("Updating server configuration")
 
 	oldConfig := s.config
-	if s.runtimeConfig.Load() == nil {
-		s.runtimeConfig.Store(oldConfig)
-	}
 	s.cleanupOldConfigResources(oldConfig, newConfig)
-
-	// 静态站点配置在同一把锁内替换并重建请求快照：
-	// 既避免与并发管理修改交错，也让静态文件处理器改用新配置。
-	s.staticSitesMu.Lock()
 	s.config = newConfig
-	s.publishStaticSitesLocked(newConfig.StaticSites)
-	s.staticSitesMu.Unlock()
-
-	if s.staticHandler != nil {
-		s.staticHandler.UpdateConfig(newConfig)
-	}
 
 	if s.compressor != nil {
 		s.compressor = compression.NewCompressor(compression.FromConfig(newConfig))
@@ -231,15 +191,15 @@ func (s *Server) updateConfigLocked(newConfig *config.Config) {
 		s.log.Infof("Admin prefix changed: %s -> %s", oldConfig.AdminPrefix, newConfig.AdminPrefix)
 	}
 
-	s.runtimeConfig.Store(newConfig)
 	s.log.Info("Server configuration updated successfully")
 }
 
 // SetThreatIntelManager 设置威胁情报管理器
 func (s *Server) SetThreatIntelManager(tim *threatintel.ThreatIntelManager) {
+	cfg := s.configSnapshot()
 	s.threatIntelManager = tim
 	s.threatIntelAPI = NewThreatIntelAPI(tim)
-	s.threatIntelAPI.RegisterRoutes(s.mux, s.config.AdminPrefix)
+	s.threatIntelAPI.RegisterRoutes(s.mux, cfg.AdminPrefix)
 	s.log.Info("Threat intelligence manager linked to web server")
 }
 
@@ -322,8 +282,9 @@ func (s *Server) cleanupOldConfigResources(oldConfig, newConfig *config.Config) 
 
 // initDNSCache 初始化DNS缓存并启动定期更新
 func (s *Server) initDNSCache() {
+	cfg := s.configSnapshot()
 	var enabledProviders []string
-	for _, provider := range s.config.SSL.DNSProviders {
+	for _, provider := range cfg.SSL.DNSProviders {
 		if provider.Enabled {
 			enabledProviders = append(enabledProviders, provider.Name)
 		}

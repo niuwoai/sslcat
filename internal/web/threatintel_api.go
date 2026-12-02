@@ -334,7 +334,7 @@ func (tia *ThreatIntelAPI) DeleteIOCHandler(w http.ResponseWriter, r *http.Reque
 func (tia *ThreatIntelAPI) ListSources(w http.ResponseWriter, r *http.Request) {
 	sources := tia.manager.GetSources()
 	sourcesList := make([]map[string]interface{}, 0, len(sources))
-	
+
 	for name, source := range sources {
 		sourceInfo := map[string]interface{}{
 			"name":         name,

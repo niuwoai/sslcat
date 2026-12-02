@@ -1,7 +1,6 @@
 package web
 
 import (
-	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -37,17 +36,20 @@ func (s *Server) setupMCPRoutes() {
 	// 2. 注册中心 + tool
 	registry := mcp.NewRegistry()
 	taskReg := mcp.NewTaskRegistry()
-	deps := &mcptools.Deps{
+	// 交给 MCP 的是深拷贝：写工具在副本上原地修改，读工具看到的是挂载当时的配置。
+	var deps *mcptools.Deps
+	deps = &mcptools.Deps{
 		Version:       s.version,
-		Config:        s.config,
+		Config:        s.configSnapshot(),
 		ConfigFile:    s.config.ConfigFile,
 		SSL:           s.sslManager,
 		Proxy:         s.proxyManager,
 		Tasks:         taskReg,
-		EditConfig:    s.applyConfigEditLocked,
-		CurrentConfig: s.currentConfig,
+		CurrentConfig: s.configSnapshot,
+		EditConfig:    s.updateConfig,
+		// 写类 tool 改完副本后从这里提交，走统一的保存与热重载，而不是直接写盘。
 		SaveConfig: func() error {
-			return errors.New("MCP configuration must be edited in a transaction")
+			return s.commitEditedConfig(deps.Config)
 		},
 		// 新增/启用站点时异步预取证书（与 api_proxy.go 行为一致）
 		EnsureCert: func(domain string) {
@@ -86,8 +88,8 @@ func (s *Server) setupMCPRoutes() {
 	resourceReg := mcp.NewResourceRegistry()
 	if err := mcpresources.Register(resourceReg, &mcpresources.Deps{
 		Version:       s.version,
-		Config:        s.config,
-		CurrentConfig: s.currentConfig,
+		Config:        s.configSnapshot(),
+		CurrentConfig: s.configSnapshot,
 		ConfigFile:    s.config.ConfigFile,
 		SSL:           s.sslManager,
 		Proxy:         s.proxyManager,
@@ -107,13 +109,8 @@ func (s *Server) setupMCPRoutes() {
 	srv.Resources = resourceReg
 
 	// 4. 鉴权
-	auth := mcp.NewAuthenticatorWithProvider(func() *config.MCPConfig {
-		s.configEditMu.Lock()
-		defer s.configEditMu.Unlock()
-		if s.config == nil {
-			return nil
-		}
-		return &s.config.MCP
+	auth := mcp.NewAuthenticator(func() *config.MCPConfig {
+		return &s.configSnapshot().MCP
 	})
 	if s.config.IsMCPEnabled() && len(s.config.MCP.Tokens) == 0 {
 		s.log.Warn("MCP enabled but no tokens configured; all requests will be rejected. " +
@@ -130,10 +127,7 @@ func (s *Server) setupMCPRoutes() {
 
 	// 健康检查（便于 ops 排查）：GET /sslcat-panel/mcp/health
 	s.mux.HandleFunc(prefix+"/health", func(w http.ResponseWriter, r *http.Request) {
-		s.configEditMu.Lock()
-		enabled := s.config != nil && s.config.IsMCPEnabled()
-		s.configEditMu.Unlock()
-		if !enabled {
+		if !s.config.IsMCPEnabled() {
 			writeJSONStatus(w, http.StatusServiceUnavailable, map[string]any{
 				"status":   "disabled",
 				"protocol": mcp.ProtocolVersion,
@@ -155,10 +149,7 @@ func (s *Server) setupMCPRoutes() {
 
 func (s *Server) withMCPEnabledGate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.configEditMu.Lock()
-		enabled := s.config != nil && s.config.IsMCPEnabled()
-		s.configEditMu.Unlock()
-		if r.Method != http.MethodOptions && !enabled {
+		if r.Method != http.MethodOptions && (s.config == nil || !s.config.IsMCPEnabled()) {
 			writeJSONStatus(w, http.StatusServiceUnavailable, map[string]any{
 				"error":    "mcp disabled",
 				"enabled":  false,

@@ -66,7 +66,7 @@ func (s *Server) servePHP(w http.ResponseWriter, r *http.Request) bool {
 	if idx := strings.Index(host, ":"); idx != -1 {
 		host = host[:idx]
 	}
-	for _, site := range s.currentConfig().PHPSites {
+	for _, site := range s.configSnapshot().PHPSites {
 		if !site.Enabled || site.FCGIAddr == "" {
 			continue
 		}
@@ -82,7 +82,7 @@ func (s *Server) servePHP(w http.ResponseWriter, r *http.Request) bool {
 		s.log.Debugf("Request path %s matches prefix for PHP site %s", r.URL.Path, host)
 
 		// 检测远程环境并应用相应限制
-		remoteDetector := NewPHPRemoteDetector(s.currentConfig())
+		remoteDetector := NewPHPRemoteDetector(s.configSnapshot())
 		envInfo, err := remoteDetector.DetectRemoteEnvironment(&site)
 		if err != nil {
 			s.log.Errorf("检测远程环境失败: %v", err)

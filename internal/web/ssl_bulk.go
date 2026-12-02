@@ -39,6 +39,7 @@ func isValidDomain(domain string) bool {
 }
 
 func (s *Server) handleSSLDownloadAll(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -62,7 +63,7 @@ func (s *Server) handleSSLDownloadAll(w http.ResponseWriter, r *http.Request) {
 		domainDir := domain + "/"
 
 		// 添加证书文件
-		certPath := filepath.Join(s.currentConfig().SSL.CertDir, domain+".crt")
+		certPath := filepath.Join(cfg.SSL.CertDir, domain+".crt")
 		if certFile, err := os.Open(certPath); err == nil {
 			zipPath := domainDir + domain + ".crt"
 			if wri, err := zw.Create(zipPath); err == nil {
@@ -81,7 +82,7 @@ func (s *Server) handleSSLDownloadAll(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// 添加私钥文件
-		keyPath := filepath.Join(s.currentConfig().SSL.KeyDir, domain+".key")
+		keyPath := filepath.Join(cfg.SSL.KeyDir, domain+".key")
 		if keyFile, err := os.Open(keyPath); err == nil {
 			zipPath := domainDir + domain + ".key"
 			if wri, err := zw.Create(zipPath); err == nil {
@@ -102,6 +103,7 @@ func (s *Server) handleSSLDownloadAll(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSSLBulkUpload(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -113,12 +115,12 @@ func (s *Server) handleSSLBulkUpload(w http.ResponseWriter, r *http.Request) {
 			<div class="mb-3"><input class="form-control" type="file" name="zip" accept=".zip" required></div>
 			<button class="btn btn-primary" type="submit">上传并导入</button>
 			<a class="btn btn-secondary" href="%s/ssl">返回</a>
-		</form></div></body></html>`, s.currentConfig().AdminPrefix)
+		</form></div></body></html>`, cfg.AdminPrefix)
 		return
 	}
 	if r.Method == "POST" {
 		// 限制上传体积
-		maxUpload := s.currentConfig().Server.MaxUploadBytes
+		maxUpload := cfg.Server.MaxUploadBytes
 		if maxUpload <= 0 {
 			maxUpload = 1 << 30
 		}
@@ -146,12 +148,12 @@ func (s *Server) handleSSLBulkUpload(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "临时文件不可读", http.StatusInternalServerError)
 			return
 		}
-		if err := unzipToDirs(tmp.Name(), []string{s.currentConfig().SSL.CertDir, s.currentConfig().SSL.KeyDir}, maxUpload); err != nil {
+		if err := unzipToDirs(tmp.Name(), []string{cfg.SSL.CertDir, cfg.SSL.KeyDir}, maxUpload); err != nil {
 			http.Error(w, "解压失败: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
 		// 重新加载磁盘证书到缓存（尽最大努力）
-		entries, _ := os.ReadDir(s.currentConfig().SSL.CertDir)
+		entries, _ := os.ReadDir(cfg.SSL.CertDir)
 		for _, e := range entries {
 			if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".crt") {
 				continue
@@ -159,7 +161,7 @@ func (s *Server) handleSSLBulkUpload(w http.ResponseWriter, r *http.Request) {
 			d := strings.TrimSuffix(e.Name(), ".crt")
 			_ = s.sslManager.LoadCertificateFromDisk(d)
 		}
-		http.Redirect(w, r, s.currentConfig().AdminPrefix+"/ssl", http.StatusFound)
+		http.Redirect(w, r, cfg.AdminPrefix+"/ssl", http.StatusFound)
 		return
 	}
 	http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)

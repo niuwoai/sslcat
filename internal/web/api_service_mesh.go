@@ -10,17 +10,17 @@ import (
 
 // ServiceMeshConfigRequest Service Mesh 配置请求
 type ServiceMeshConfigRequest struct {
-	Enabled bool                        `json:"enabled"`
-	Type    proxy.ServiceMeshType       `json:"type"`
-	Config  *proxy.ServiceMeshConfig    `json:"config"`
+	Enabled bool                     `json:"enabled"`
+	Type    proxy.ServiceMeshType    `json:"type"`
+	Config  *proxy.ServiceMeshConfig `json:"config"`
 }
 
 // ServiceMeshResponse Service Mesh 响应
 type ServiceMeshResponse struct {
-	Enabled bool                       `json:"enabled"`
-	Type    proxy.ServiceMeshType      `json:"type"`
-	Stats   proxy.ServiceMeshStats     `json:"stats"`
-	Services []*proxy.ServiceInfo      `json:"services,omitempty"`
+	Enabled         bool                                  `json:"enabled"`
+	Type            proxy.ServiceMeshType                 `json:"type"`
+	Stats           proxy.ServiceMeshStats                `json:"stats"`
+	Services        []*proxy.ServiceInfo                  `json:"services,omitempty"`
 	CircuitBreakers map[string]*proxy.CircuitBreakerState `json:"circuit_breakers,omitempty"`
 }
 
@@ -110,7 +110,7 @@ func (s *Server) handleServiceMeshUpdateConfig(w http.ResponseWriter, r *http.Re
 		s.proxyManager.SetServiceMeshManager(proxy.NewServiceMeshManager(
 			config,
 			s.proxyManager,
-			s.currentConfig(),
+			s.config,
 		))
 	} else if currentManager != nil && !req.Enabled {
 		// 禁用 Service Mesh
@@ -275,7 +275,7 @@ func (s *Server) handleServiceMeshTestConnection(w http.ResponseWriter, r *http.
 
 	var req struct {
 		Type proxy.ServiceMeshType `json:"type"`
-		URL string                  `json:"url"`
+		URL  string                `json:"url"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Invalid request body", http.StatusBadRequest)

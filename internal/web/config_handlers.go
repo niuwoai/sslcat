@@ -5,22 +5,16 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/xurenlu/sslcat/internal/config"
 )
 
-// pendingImportMu 串行化“导入 -> 预览 -> 应用”这条链路上的暂存状态，
-// 避免应用时读到正在被新一次导入替换的 pendingImport/pendingDiff。
-// 它不保护 s.config 本身（其他写入口不在本文件内），因此不能替代全局配置事务。
-var pendingImportMu sync.Mutex
-
 func (s *Server) handleConfigExport(w http.ResponseWriter, r *http.Request) {
 	if !s.checkAuth(w, r) {
 		return
 	}
-	data, err := json.MarshalIndent(s.currentConfig(), "", "  ")
+	data, err := json.MarshalIndent(s.config, "", "  ")
 	if err != nil {
 		http.Error(w, "failed to export config: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -55,7 +49,7 @@ func (s *Server) handleConfigImport(w http.ResponseWriter, r *http.Request) {
 			</div>
 			<button class="btn btn-primary" type="submit">预览变更</button>
 			<a class="btn btn-secondary" href="%s/settings">返回</a>
-		</form></div></body></html>`, s.currentConfig().AdminPrefix, s.currentConfig().AdminPrefix)
+		</form></div></body></html>`, s.config.AdminPrefix, s.config.AdminPrefix)
 		return
 	}
 	// POST
@@ -86,13 +80,11 @@ func (s *Server) handleConfigImport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to parse JSON: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	// 保存到pending（与预览/应用互斥，避免应用读到被替换的 pending 状态）
-	pendingImportMu.Lock()
+	// 保存到pending
 	s.pendingImportJSON = string(payload)
 	s.pendingImport = &proposed
-	d := config.CompareConfigs(s.currentConfig(), &proposed)
+	d := config.CompareConfigs(s.config, &proposed)
 	s.pendingDiff = &d
-	pendingImportMu.Unlock()
 
 	// 调试：记录差异信息
 	s.log.Infof("Config import diff: Server=%d, SSL=%d, Admin=%d, Security=%d, Compression=%d, CDNCache=%d, Notification=%d, ProxyAdded=%d, ProxyRemoved=%d, ProxyModified=%d",
@@ -100,26 +92,23 @@ func (s *Server) handleConfigImport(w http.ResponseWriter, r *http.Request) {
 		len(d.CompressionChanges), len(d.CDNCacheChanges), len(d.NotificationChanges),
 		len(d.ProxyAdded), len(d.ProxyRemoved), len(d.ProxyModified))
 
-	http.Redirect(w, r, s.currentConfig().AdminPrefix+"/config/preview", http.StatusFound)
+	http.Redirect(w, r, s.config.AdminPrefix+"/config/preview", http.StatusFound)
 }
 
 func (s *Server) handleConfigPreview(w http.ResponseWriter, r *http.Request) {
 	if !s.checkAuth(w, r) {
 		return
 	}
-	pendingImportMu.Lock()
 	if s.pendingImport == nil || s.pendingDiff == nil {
-		pendingImportMu.Unlock()
 		http.Error(w, "no configuration to preview", http.StatusBadRequest)
 		return
 	}
-	diff := *s.pendingDiff
-	pendingImportMu.Unlock()
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Write([]byte(s.renderDiffHTML(diff)))
+	w.Write([]byte(s.renderDiffHTML(*s.pendingDiff)))
 }
 
 func (s *Server) handleConfigApply(w http.ResponseWriter, r *http.Request) {
+	cfg := s.configSnapshot()
 	if !s.checkAuth(w, r) {
 		return
 	}
@@ -127,40 +116,34 @@ func (s *Server) handleConfigApply(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	// 串行化“应用”与新的“导入”，避免应用过程中 pending 状态被替换
-	pendingImportMu.Lock()
-	defer pendingImportMu.Unlock()
 	if s.pendingImport == nil {
 		http.Error(w, "no configuration to apply", http.StatusBadRequest)
 		return
 	}
-	s.configEditMu.Lock()
-	defer s.configEditMu.Unlock()
-	// 先在深拷贝上落地：保存失败时 s.config 与待应用快照都保持原样，可直接重试
-	candidate, err := cloneConfigForMutate(s.pendingImport)
-	if err != nil {
-		http.Error(w, "failed to prepare config: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
 	// 写回文件：保留原路径，避免被导入配置覆盖
-	candidate.ConfigFile = s.config.ConfigFile
-	if err := candidate.Save(candidate.ConfigFile); err != nil {
+	oldPath := cfg.ConfigFile
+	*cfg = *s.pendingImport
+	// 恢复原有配置文件路径
+	cfg.ConfigFile = oldPath
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 		http.Error(w, "failed to save config: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	// 保存成功后才发布到运行配置（UpdateConfig 负责替换 s.config 并刷新派生运行时）
-	s.updateConfigLocked(candidate)
 	s.syncSSLManagerConfig()
 	s.syncProxyManagerConfig()
 	s.syncSecurityManagerConfig()
+	if s.notificationIntegrator != nil {
+		s.notificationIntegrator.ReloadFromConfig(s.config.Notification)
+	}
 	// 清理pending
 	s.pendingImport = nil
 	s.pendingDiff = nil
 	s.pendingImportJSON = ""
-	http.Redirect(w, r, s.currentConfig().AdminPrefix+"/settings", http.StatusFound)
+	http.Redirect(w, r, s.config.AdminPrefix+"/settings", http.StatusFound)
 }
 
 func (s *Server) renderDiffHTML(d config.ConfigDiff) string {
+	cfg := s.configSnapshot()
 	// 检查是否有任何变更
 	hasChanges := len(d.ServerChanges) > 0 || len(d.SSLChanges) > 0 || len(d.AdminChanges) > 0 ||
 		len(d.SecurityChanges) > 0 || len(d.CompressionChanges) > 0 || len(d.CDNCacheChanges) > 0 ||
@@ -231,7 +214,7 @@ func (s *Server) renderDiffHTML(d config.ConfigDiff) string {
 	<div class="d-flex justify-content-between align-items-center mb-3">
 		<h3 class="mb-0">配置变更预览</h3>
 		<div>
-			<form method="POST" action="` + s.currentConfig().AdminPrefix + `/config/apply" class="d-inline">
+			<form method="POST" action="` + cfg.AdminPrefix + `/config/apply" class="d-inline">
 				<button class="btn btn-danger"` + func() string {
 		if !hasChanges {
 			return ` disabled`
@@ -239,7 +222,7 @@ func (s *Server) renderDiffHTML(d config.ConfigDiff) string {
 		return ""
 	}() + `>确认应用变更</button>
 			</form>
-			<a class="btn btn-secondary ms-2" href="` + s.currentConfig().AdminPrefix + `/settings">取消</a>
+			<a class="btn btn-secondary ms-2" href="` + cfg.AdminPrefix + `/settings">取消</a>
 		</div>
 	</div>
 	`)
@@ -265,10 +248,10 @@ func (s *Server) renderDiffHTML(d config.ConfigDiff) string {
 	b.WriteString(proxySection(d))
 
 	b.WriteString(`<div class="mt-3">
-	<form method="POST" action="` + s.currentConfig().AdminPrefix + `/config/apply" class="d-inline">
+	<form method="POST" action="` + cfg.AdminPrefix + `/config/apply" class="d-inline">
 		<button class="btn btn-danger">确认应用变更</button>
 	</form>
-	<a class="btn btn-secondary ms-2" href="` + s.currentConfig().AdminPrefix + `/settings">取消</a>
+	<a class="btn btn-secondary ms-2" href="` + cfg.AdminPrefix + `/settings">取消</a>
 	</div>`)
 
 	b.WriteString(`</div></body></html>`)

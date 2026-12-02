@@ -29,16 +29,6 @@ tools/test-templates/*.exe
 tools/test-templates/*.dylib
 tools/test-templates/*.so
 
-# tools/ 下调试工具编译出的二进制（源码在 tools/cmd/<name>/，产物不应提交）
-/tools/list_users
-/tools/test_dns_config
-/tools/test_web_api
-/tools/test_sqlite
-
-# 根目录静态编译产物与部署二进制
-/sslcat-static-linux-amd64
-/deploy/withssl-linux
-
 # Output of the go coverage tool, specifically when used with LiteIDE
 *.out
 
@@ -151,9 +141,6 @@ docker-data/
 local.conf
 dev.conf
 test.conf
-
-# Go module 本地缓存（本地 GOMODCACHE 指向的目录）
-.local-cache/
 
 # Ignore build outputs
 sslcat

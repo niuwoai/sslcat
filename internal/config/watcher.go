@@ -36,7 +36,6 @@ type ConfigWatcher struct {
 	onReloadStart   func()
 	onReloadSuccess func(*Config)
 	onReloadError   func(error)
-	onReloadGuard   func() func()
 
 	// 防抖配置
 	debounceInterval time.Duration
@@ -177,10 +176,6 @@ func (cw *ConfigWatcher) reloadConfig() error {
 	// 串行化并发重载，避免事件防抖 timer 与 ForceReload 交错执行
 	cw.reloadMutex.Lock()
 	defer cw.reloadMutex.Unlock()
-	if cw.onReloadGuard != nil {
-		unlock := cw.onReloadGuard()
-		defer unlock()
-	}
 
 	cw.log.Info("Reloading configuration...")
 
@@ -295,11 +290,6 @@ func (cw *ConfigWatcher) OnConfigApply(callback func(*Config, *Config) (*Config,
 	cw.onConfigApply = callback
 }
 
-// OnReloadGuard 在重载开始前获取外部配置编辑锁，直到重载完成或失败才释放。
-func (cw *ConfigWatcher) OnReloadGuard(lock func() func()) {
-	cw.onReloadGuard = lock
-}
-
 // OnReloadStart 设置重载开始回调
 func (cw *ConfigWatcher) OnReloadStart(callback func()) {
 	cw.onReloadStart = callback
@@ -347,6 +337,19 @@ func calculateConfigHash(configFile string) (string, error) {
 	}
 
 	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+// RefreshHash 按磁盘上的当前内容重新计算配置文件哈希。
+// 程序自己写入配置后调用，让文件监听把这次写入视为已处理，避免触发一次重复重载。
+func (cw *ConfigWatcher) RefreshHash() error {
+	hash, err := calculateConfigHash(cw.configFile)
+	if err != nil {
+		return err
+	}
+	cw.mutex.Lock()
+	cw.lastHash = hash
+	cw.mutex.Unlock()
+	return nil
 }
 
 // GetConfigFileInfo 获取配置文件信息
