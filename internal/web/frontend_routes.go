@@ -41,7 +41,6 @@ func (s *Server) setupFrontendRoutes() {
 	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/security", s.handleSPA)
 	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/cluster", s.handleSPA)
 	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/runners", s.handleSPA)
-	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/git-server", s.handleSPA)
 	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/notifications", s.handleSPA)
 	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/users", s.handleSPA)
 	s.mux.HandleFunc(s.currentConfig().AdminPrefix+"/static-sites", s.handleSPA)

@@ -66,7 +66,6 @@ const Header: React.FC<HeaderProps> = ({ onMenuClick }) => {
       '/settings': () => t.settings.title,
       '/dns': () => t.dns.title,
       '/security': () => t.security.title,
-      '/git-server': () => t.gitServer.title,
       '/notifications': () => t.notifications.title,
       '/users': () => t.userManagement.title,
       '/change-password': () => t.navigation.changePassword,
@@ -83,14 +82,6 @@ const Header: React.FC<HeaderProps> = ({ onMenuClick }) => {
     // 检查是否有精确匹配
     if (pathToTitleMap[normalizedPath]) {
       return pathToTitleMap[normalizedPath]()
-    }
-
-    // 检查模板部署路径
-    if (normalizedPath.startsWith('/templates/deploy/')) {
-      return '模板部署'
-    }
-    if (normalizedPath === '/templates') {
-      return '模板市场'
     }
 
     // 如果没有匹配，返回默认值
