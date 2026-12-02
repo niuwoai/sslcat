@@ -38,7 +38,7 @@ import (
 )
 
 var (
-	version = "2.5.0-rc4"
+	version = "2.5.100"
 	build   = "dev"
 )
 

@@ -84,19 +84,10 @@ init_messages() {
         MSG_timeout_choice="超时，自动选择: %s"
         MSG_creating_dirs="创建必要的目录..."
         MSG_dirs_done="目录创建完成"
-        MSG_creating_git_user="创建 git 用户..."
-        MSG_git_user_exists="git 用户已存在，跳过创建"
-        MSG_git_user_created="git 用户创建完成"
-        MSG_perms_done="用户权限设置完成"
         MSG_installing_binary="安装 SSLcat 二进制文件..."
         MSG_binary_not_found="未找到 sslcat 二进制文件"
         MSG_run_in_dir="请确保在包含 sslcat 二进制文件的目录中运行此脚本"
         MSG_binary_done="SSLcat 二进制文件安装完成"
-        MSG_installing_hook="安装 sslcat-git-hook..."
-        MSG_hook_not_found="未找到 sslcat-git-hook 脚本，跳过安装"
-        MSG_hook_done="sslcat-git-hook 安装完成"
-        MSG_creating_hook_config="创建 git hook 配置文件..."
-        MSG_hook_config_done="git hook 配置文件创建完成: %s"
         MSG_config_diff="配置文件差异对比："
         MSG_config_new="--- 新配置文件"
         MSG_config_old="+++ 现有配置文件"
@@ -133,10 +124,7 @@ init_messages() {
         MSG_binary="二进制文件"
         MSG_config="配置文件"
         MSG_service_file="服务文件"
-        MSG_git_hook="Git Hook"
-        MSG_git_hook_config="Git Hook 配置"
         MSG_log_dir="日志目录"
-        MSG_git_user="Git 用户"
         MSG_web_dir="Web 目录"
         MSG_management="管理命令:"
         MSG_start="启动服务"
@@ -152,8 +140,6 @@ init_messages() {
         MSG_reminder_1="请编辑 %s 配置您的设置"
         MSG_reminder_2="首次登录后请立即修改管理员密码"
         MSG_reminder_3="确保防火墙开放 80 和 443 端口"
-        MSG_reminder_4="Git Hook 已安装，支持 Dokku 风格的 git push 部署"
-        MSG_reminder_5="在 authorized_keys 中使用: command=\"/usr/local/bin/sslcat-git-hook KEY_NAME\""
         MSG_macos_reminder_3="macOS 版本主要用于开发和测试"
         MSG_start_sslcat="启动服务: systemctl start sslcat"
         MSG_stop_sslcat="停止服务: systemctl stop sslcat"
@@ -180,19 +166,10 @@ init_messages() {
         MSG_timeout_choice="Timeout, auto-selected: %s"
         MSG_creating_dirs="Creating directories..."
         MSG_dirs_done="Directories created"
-        MSG_creating_git_user="Creating git user..."
-        MSG_git_user_exists="git user already exists, skipping"
-        MSG_git_user_created="git user created"
-        MSG_perms_done="User permissions set"
         MSG_installing_binary="Installing SSLcat binary..."
         MSG_binary_not_found="sslcat binary not found"
         MSG_run_in_dir="Please run this script from the directory containing the sslcat binary"
         MSG_binary_done="SSLcat binary installed"
-        MSG_installing_hook="Installing sslcat-git-hook..."
-        MSG_hook_not_found="sslcat-git-hook not found, skipping"
-        MSG_hook_done="sslcat-git-hook installed"
-        MSG_creating_hook_config="Creating git hook config..."
-        MSG_hook_config_done="git hook config created: %s"
         MSG_config_diff="Config file diff:"
         MSG_config_new="--- New config"
         MSG_config_old="+++ Existing config"
@@ -229,10 +206,7 @@ init_messages() {
         MSG_binary="Binary"
         MSG_config="Config"
         MSG_service_file="Service file"
-        MSG_git_hook="Git Hook"
-        MSG_git_hook_config="Git Hook config"
         MSG_log_dir="Log dir"
-        MSG_git_user="Git user"
         MSG_web_dir="Web dir"
         MSG_management="Management:"
         MSG_start="Start"
@@ -248,8 +222,6 @@ init_messages() {
         MSG_reminder_1="Edit %s to configure"
         MSG_reminder_2="Change admin password after first login"
         MSG_reminder_3="Open firewall ports 80 and 443"
-        MSG_reminder_4="Git Hook installed for Dokku-style git push deploy"
-        MSG_reminder_5="In authorized_keys: command=\"/usr/local/bin/sslcat-git-hook KEY_NAME\""
         MSG_macos_reminder_3="macOS build is for dev/test"
         MSG_start_sslcat="Start: systemctl start sslcat"
         MSG_stop_sslcat="Stop: systemctl stop sslcat"
@@ -425,61 +397,17 @@ create_directories() {
     if [[ "$OSTYPE" == "linux-gnu"* ]]; then
         mkdir -p /etc/sslcat
         mkdir -p /opt/sslcat/{bin,data,logs,scripts}
-        mkdir -p /opt/sslcat/data/{certs,keys,cache/static,runners/git,upstream-cache}
+        mkdir -p /opt/sslcat/data/{certs,keys,cache/static,upstream-cache}
         mkdir -p /var/log/sslcat
         mkdir -p /var/lib/sslcat
         mkdir -p /var/www
-        mkdir -p /home/git
     elif [[ "$OSTYPE" == "darwin"* ]]; then
         mkdir -p /usr/local/etc/sslcat
         mkdir -p /usr/local/var/sslcat/{data,logs}
         mkdir -p /usr/local/var/www
-        mkdir -p /usr/local/var/git
     fi
     
     log_success "$(msg dirs_done)"
-}
-
-# =============================================================================
-# 创建 git 用户
-# =============================================================================
-
-create_git_user() {
-    log_info "$(msg creating_git_user)"
-    
-    if [[ "$OSTYPE" == "linux-gnu"* ]]; then
-        if id "git" &>/dev/null; then
-            log_warning "$(msg git_user_exists)"
-        else
-            useradd -r -s /bin/bash -d /home/git -m git
-            log_success "$(msg git_user_created)"
-        fi
-        
-        chown -R git:git /home/git
-        chown -R git:git /var/www
-        chmod 755 /home/git
-        chmod 755 /var/www
-    elif [[ "$OSTYPE" == "darwin"* ]]; then
-        if id "git" &>/dev/null; then
-            log_warning "$(msg git_user_exists)"
-        else
-            dscl . -create /Users/git
-            dscl . -create /Users/git UserShell /bin/bash
-            dscl . -create /Users/git RealName "Git User"
-            dscl . -create /Users/git UniqueID 200
-            dscl . -create /Users/git PrimaryGroupID 20
-            dscl . -create /Users/git NFSHomeDirectory /usr/local/var/git
-            dscl . -passwd /Users/git ""
-            log_success "$(msg git_user_created)"
-        fi
-        
-        chown -R git:staff /usr/local/var/git
-        chown -R git:staff /usr/local/var/www
-        chmod 755 /usr/local/var/git
-        chmod 755 /usr/local/var/www
-    fi
-    
-    log_success "$(msg perms_done)"
 }
 
 # =============================================================================
@@ -506,105 +434,6 @@ install_binary() {
     fi
     
     log_success "$(msg binary_done)"
-}
-
-# =============================================================================
-# 安装 sslcat-git-hook
-# =============================================================================
-
-install_git_hook() {
-    log_info "$(msg installing_hook)"
-    
-    if [[ ! -f "./sslcat-git-hook" ]] && [[ ! -f "./scripts/sslcat-git-hook" ]]; then
-        log_warning "$(msg hook_not_found)"
-        return 0
-    fi
-    
-    local hook_script=""
-    if [[ -f "./sslcat-git-hook" ]]; then
-        hook_script="./sslcat-git-hook"
-    elif [[ -f "./scripts/sslcat-git-hook" ]]; then
-        hook_script="./scripts/sslcat-git-hook"
-    fi
-    
-    if [[ "$OSTYPE" == "linux-gnu"* ]]; then
-        cp "$hook_script" /usr/local/bin/sslcat-git-hook
-        chmod +x /usr/local/bin/sslcat-git-hook
-        chown root:root /usr/local/bin/sslcat-git-hook
-    elif [[ "$OSTYPE" == "darwin"* ]]; then
-        cp "$hook_script" /usr/local/bin/sslcat-git-hook
-        chmod +x /usr/local/bin/sslcat-git-hook
-        chown root:wheel /usr/local/bin/sslcat-git-hook
-    fi
-    
-    create_git_hook_config
-    
-    log_success "$(msg hook_done)"
-}
-
-# =============================================================================
-# 创建 git hook 配置文件
-# =============================================================================
-
-create_git_hook_config() {
-    if [[ "$SILENT_UPGRADE" == "true" ]]; then
-        return 0
-    fi
-
-    log_info "$(msg creating_hook_config)"
-    
-    local admin_prefix="/sslcat-panel"
-    local server_port="443"
-    local repos_dir="/opt/sslcat/data/runners/git"
-    
-    local config_file=""
-    if [[ "$OSTYPE" == "linux-gnu"* ]]; then
-        config_file="/etc/sslcat/sslcat.conf"
-    elif [[ "$OSTYPE" == "darwin"* ]]; then
-        config_file="/usr/local/etc/sslcat/sslcat.conf"
-    fi
-    
-    if [[ -f "$config_file" ]]; then
-        local detected_port detected_prefix detected_repos
-        detected_port=$(grep -o '"port"[[:space:]]*:[[:space:]]*[0-9]*' "$config_file" | grep -o '[0-9]*' | head -1 || echo "")
-        detected_prefix=$(grep -o '"admin_prefix"[[:space:]]*:[[:space:]]*"[^"]*"' "$config_file" | sed 's/.*"\([^"]*\)".*/\1/' | head -1 || echo "")
-        detected_repos=$(grep -o '"repos_dir"[[:space:]]*:[[:space:]]*"[^"]*"' "$config_file" | sed 's/.*"\([^"]*\)".*/\1/' | head -1 || echo "")
-        
-        [[ -n "$detected_port" ]] && server_port="$detected_port"
-        [[ -n "$detected_prefix" ]] && admin_prefix="$detected_prefix"
-        [[ -n "$detected_repos" ]] && repos_dir="$detected_repos"
-    fi
-    
-    local api_url
-    if [[ "$server_port" == "443" ]]; then
-        api_url="http://localhost:80${admin_prefix}"
-    else
-        api_url="http://localhost:${server_port}${admin_prefix}"
-    fi
-    
-    local hook_config_file=""
-    if [[ "$OSTYPE" == "linux-gnu"* ]]; then
-        hook_config_file="/etc/sslcat/git-hook.conf"
-    elif [[ "$OSTYPE" == "darwin"* ]]; then
-        hook_config_file="/usr/local/etc/sslcat/git-hook.conf"
-    fi
-    
-    cat > "$hook_config_file" << EOF
-# SSLcat Git Hook 配置文件 / SSLcat Git Hook Config
-# Generated: $(date)
-
-export SSLCAT_API_URL="$api_url"
-export SSLCAT_REPOS_DIR="$repos_dir"
-EOF
-    
-    chmod 644 "$hook_config_file"
-    if [[ "$OSTYPE" == "linux-gnu"* ]]; then
-        chown root:root "$hook_config_file"
-    elif [[ "$OSTYPE" == "darwin"* ]]; then
-        chown root:wheel "$hook_config_file"
-    fi
-    
-    log_success "$(msg hook_config_done "$hook_config_file")"
 }
 
 # =============================================================================
@@ -750,12 +579,6 @@ create_default_config() {
   "upstream_cache": {
     "enabled": true,
     "cache_dir": "./data/upstream-cache"
-  },
-  "runners": {
-    "git": {
-      "enabled": true,
-      "repos_dir": "./data/runners/git"
-    }
   }
 }
 EOF
@@ -838,7 +661,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=false
-ReadWritePaths=/opt/sslcat /etc/sslcat /home/git /var/lib/sslcat
+ReadWritePaths=/opt/sslcat /etc/sslcat /var/lib/sslcat
 
 [Install]
 WantedBy=multi-user.target
@@ -865,29 +688,13 @@ set_permissions() {
     if [[ "$OSTYPE" == "linux-gnu"* ]]; then
         chown -R root:root /opt/sslcat
         chown -R root:root /etc/sslcat
-        chown -R git:git /home/git
-        chown -R git:git /var/www
         chown -R root:root /var/log/sslcat
         chmod +x /opt/sslcat/sslcat
-
-        # 设置 Git runners 目录权限（如果存在）
-        if [[ -d "/opt/sslcat/data/runners/git" ]]; then
-            chown -R git:git /opt/sslcat/data/runners/git
-            log_info "Set git:git permissions for /opt/sslcat/data/runners/git"
-        fi
     elif [[ "$OSTYPE" == "darwin"* ]]; then
         chown -R root:wheel /usr/local/bin/sslcat
         chown -R root:wheel /usr/local/etc/sslcat
-        chown -R git:staff /usr/local/var/git
-        chown -R git:staff /usr/local/var/www
         chown -R root:wheel /usr/local/var/sslcat
         chmod +x /usr/local/bin/sslcat
-
-        # 设置 Git runners 目录权限（如果存在）
-        if [[ -d "/usr/local/var/sslcat/data/runners/git" ]]; then
-            chown -R git:staff /usr/local/var/sslcat/data/runners/git
-            log_info "Set git:staff permissions for /usr/local/var/sslcat/data/runners/git"
-        fi
     fi
 
     log_success "$(msg perms_done2)"
@@ -937,10 +744,7 @@ show_installation_info() {
         echo "  - $(msg binary): /opt/sslcat/sslcat"
         echo "  - $(msg config): /etc/sslcat/sslcat.conf"
         echo "  - $(msg service_file): /etc/systemd/system/sslcat.service"
-        echo "  - $(msg git_hook): /usr/local/bin/sslcat-git-hook"
-        echo "  - $(msg git_hook_config): /etc/sslcat/git-hook.conf"
         echo "  - $(msg log_dir): /var/log/sslcat"
-        echo "  - $(msg git_user): /home/git"
         echo "  - $(msg web_dir): /var/www"
         echo
         echo "🔧 $(msg management)"
@@ -959,15 +763,10 @@ show_installation_info() {
         echo "  1. $(msg reminder_1 "/etc/sslcat/sslcat.conf")"
         echo "  2. $(msg reminder_2)"
         echo "  3. $(msg reminder_3)"
-        echo "  4. $(msg reminder_4)"
-        echo "  5. $(msg reminder_5)"
     elif [[ "$OSTYPE" == "darwin"* ]]; then
         echo "  - $(msg binary): /usr/local/bin/sslcat"
         echo "  - $(msg config): /usr/local/etc/sslcat/sslcat.conf"
-        echo "  - $(msg git_hook): /usr/local/bin/sslcat-git-hook"
-        echo "  - $(msg git_hook_config): /usr/local/etc/sslcat/git-hook.conf"
         echo "  - $(msg log_dir): /usr/local/var/sslcat/logs"
-        echo "  - $(msg git_user): /usr/local/var/git"
         echo "  - $(msg web_dir): /usr/local/var/www"
         echo
         echo "🔧 $(msg management)"
@@ -984,8 +783,6 @@ show_installation_info() {
         echo "  1. $(msg reminder_1 "/usr/local/etc/sslcat/sslcat.conf")"
         echo "  2. $(msg reminder_2)"
         echo "  3. $(msg macos_reminder_3)"
-        echo "  4. $(msg reminder_4)"
-        echo "  5. $(msg reminder_5)"
     fi
     echo
 }
@@ -1018,10 +815,8 @@ main() {
     check_system
     check_existing_installation
     create_directories
-    create_git_user
     install_binary
     install_config
-    install_git_hook
     install_systemd_service
     set_permissions
     start_service
