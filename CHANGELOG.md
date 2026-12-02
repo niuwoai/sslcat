@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.0-rc6] - 2026-09-01
+
+### Fixed
+
+- 修复 Goroutine 监控器把稳态流量误报为泄漏的问题。基线原先在监控器启动瞬间采样，此时服务尚未接收流量，空载值（线上实测 38）远低于稳态水位（130~160），导致正常运行时长期越过「超基线 100」的警告线，日志里每分钟刷一条泄漏告警。现改为：启动后预热 5 分钟只采样不告警，预热结束时以样本中位数确定基线，中位数可避免预热期偶发尖峰带偏基线。
+- Goroutine 告警判定加入趋势条件。此前 `getTrend()` 计算出的趋势只用于 Debug 日志、不参与判定，告警仅比较绝对差值，因此无法区分「稳态高水位」和「持续增长」。现在警告级别要求超过阈值且连续 3 个检查周期呈上升趋势；严重级别（超基线 500）仍立即告警，不要求趋势条件。同时新增 10 分钟告警冷却，命中阈值但处于冷却窗口内的只累加计数、不输出日志。
+- 修复 `GoroutineMonitor.GetStats()` 在持有读锁期间调用 `getTrend()` 再次获取读锁的递归加锁问题；当有写锁在等待时，`sync.RWMutex` 会阻塞后续读锁，可能导致死锁。趋势计算已拆出无锁版本 `trendLocked()` 供持锁调用方复用。
+- 修复 `check()` 在释放锁之后读取共享字段 `currentCount` 的数据竞争。
+
+### Added
+
+- 新增 `POST <admin_prefix>/api/monitoring/baselines/reset` 接口，用于手动重置 Goroutine、内存、性能三项监控基线，响应回传重置后的统计数据。此前 `ResetAllBaselines()` 已实现但无任何调用方，业务水位长期变化后无法校准基线。
+
 ## [2.4.0-rc5] - 2026-07-21
 
 ### Fixed
