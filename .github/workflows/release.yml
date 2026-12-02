@@ -84,7 +84,7 @@ jobs:
           echo "Using compiler: $CC"
           
           # 使用静态链接确保兼容性
-          go build -trimpath -ldflags "-s -w -linkmode external -extldflags '-static' -X main.version=$VERSION -X main.build=$GITHUB_RUN_ID" -o build/${BIN_NAME} .
+          go build -trimpath -ldflags "-s -w -linkmode external -extldflags '-static' -X main.version=${VERSION#v} -X main.build=$GITHUB_RUN_ID" -o build/${BIN_NAME} .
           
           # 验证二进制文件的 GLIBC 依赖
           echo "验证二进制文件的 GLIBC 依赖:"
@@ -113,14 +113,6 @@ jobs:
           cp install-sslcat.sh release-package/install-sslcat.sh
           chmod +x release-package/install-sslcat.sh
           
-          # 复制 Git Hook 脚本
-          cp scripts/sslcat-git-hook release-package/sslcat-git-hook
-          chmod +x release-package/sslcat-git-hook
-          
-          # 复制 Git Hook 安装脚本
-          cp scripts/install-git-hook.sh release-package/install-git-hook.sh
-          chmod +x release-package/install-git-hook.sh
-          
           # 创建 README
           echo "# SSLcat Release Package" > release-package/README.md
           echo "" >> release-package/README.md
@@ -135,8 +127,6 @@ jobs:
           echo "- sslcat.conf - Default config" >> release-package/README.md
           echo "- sslcat.service - systemd service" >> release-package/README.md
           echo "- install-sslcat.sh - Install script" >> release-package/README.md
-          echo "- sslcat-git-hook - Git Hook script for Dokku-style deployment" >> release-package/README.md
-          echo "- install-git-hook.sh - Git Hook installation script" >> release-package/README.md
           echo "- README.md - This file" >> release-package/README.md
           
           # 打包（不保留所有者信息，解压时自动归属于解压用户，避免UID冲突）
@@ -205,7 +195,7 @@ jobs:
           VERSION="${GITHUB_REF_NAME}"
           if [ -z "$VERSION" ]; then VERSION="dev"; fi
           echo "Building $BIN_NAME for darwin/${{ matrix.goarch }} (version=$VERSION) with CGO enabled (SQLite support)"
-          go build -trimpath -ldflags "-s -w -X main.version=$VERSION -X main.build=$GITHUB_RUN_ID" -o build/${BIN_NAME} .
+          go build -trimpath -ldflags "-s -w -X main.version=${VERSION#v} -X main.build=$GITHUB_RUN_ID" -o build/${BIN_NAME} .
 
       - name: Package macOS
         run: |
@@ -229,14 +219,6 @@ jobs:
           cp install-sslcat.sh release-package/install-sslcat.sh
           chmod +x release-package/install-sslcat.sh
           
-          # 复制 Git Hook 脚本
-          cp scripts/sslcat-git-hook release-package/sslcat-git-hook
-          chmod +x release-package/sslcat-git-hook
-          
-          # 复制 Git Hook 安装脚本
-          cp scripts/install-git-hook.sh release-package/install-git-hook.sh
-          chmod +x release-package/install-git-hook.sh
-          
           # 创建 macOS 专用 README
           echo "# SSLcat Release Package (macOS)" > release-package/README.md
           echo "" >> release-package/README.md
@@ -251,8 +233,6 @@ jobs:
           echo "- sslcat.conf - Default config" >> release-package/README.md
           echo "- sslcat.service - systemd service (Linux only)" >> release-package/README.md
           echo "- install-sslcat.sh - Install script" >> release-package/README.md
-          echo "- sslcat-git-hook - Git Hook script for Dokku-style deployment" >> release-package/README.md
-          echo "- install-git-hook.sh - Git Hook installation script" >> release-package/README.md
           echo "- README.md - This file" >> release-package/README.md
           echo "" >> release-package/README.md
           echo "## Manual Start" >> release-package/README.md
@@ -323,6 +303,8 @@ jobs:
             
             > **注意**: 文件权限将自动适配解压用户，以root解压获得root权限
              
+            CDN 镜像在 GitHub Release 发布后由独立工作流同步；可用性以同步结果为准。
+
             #### 🖥️ 各平台详细下载地址
             
             **Linux AMD64 (x86_64 服务器)**
@@ -358,67 +340,11 @@ jobs:
             ### ✨ 主要特性
             
             - ✅ 所有平台 CGO 启用，完整 SQLite 支持
-            - ✅ Git 部署服务器实时日志显示
+            - ✅ Web 反向代理与管理后台
             - ✅ 自动 SSL 证书申请
             - ✅ Docker 构建优化
             - ✅ 前端配置和翻译修复
-            - ✅ CDN镜像同步 (img.niuwoai.com)
+            - CDN 镜像由发布后的独立工作流同步（以其运行结果为准）
           files: artifacts/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      # CDN镜像同步步骤 (OSS -> CDN)
-      - name: Install ossutil
-        if: env.ALIYUN_ACCESS_KEY_ID != ''
-        env:
-          ALIYUN_ACCESS_KEY_ID: ${{ secrets.ALIYUN_ACCESS_KEY_ID }}
-        run: |
-          wget https://gosspublic.alicdn.com/ossutil/1.7.18/ossutil64
-          chmod +x ossutil64
-          sudo mv ossutil64 /usr/local/bin/ossutil
-
-      - name: Configure ossutil
-        if: env.ALIYUN_ACCESS_KEY_ID != ''
-        env:
-          ALIYUN_ACCESS_KEY_ID: ${{ secrets.ALIYUN_ACCESS_KEY_ID }}
-          ALIYUN_ACCESS_KEY_SECRET: ${{ secrets.ALIYUN_ACCESS_KEY_SECRET }}
-          ALIYUN_OSS_ENDPOINT: ${{ secrets.ALIYUN_OSS_ENDPOINT }}
-        run: |
-          ossutil config -e $ALIYUN_OSS_ENDPOINT \
-                         -i $ALIYUN_ACCESS_KEY_ID \
-                         -k $ALIYUN_ACCESS_KEY_SECRET \
-                         --language EN
-
-      - name: Upload to CDN Mirror (OSS)
-        if: env.ALIYUN_ACCESS_KEY_ID != ''
-        env:
-          ALIYUN_ACCESS_KEY_ID: ${{ secrets.ALIYUN_ACCESS_KEY_ID }}
-          ALIYUN_OSS_BUCKET: ${{ secrets.ALIYUN_OSS_BUCKET }}
-        run: |
-          VERSION=${{ github.ref_name }}
-          echo "🚀 Uploading release $VERSION to Aliyun OSS..."
-          
-          # 上传所有文件到版本目录
-          ossutil cp --recursive artifacts/ oss://$ALIYUN_OSS_BUCKET/xurenlu/sslcat/releases/$VERSION/ \
-                     --parallel 10 \
-                     --checkpoint-dir /tmp/oss-checkpoint \
-                     --retry-times 3
-          
-          # 创建最新版本的符号链接（复制整个目录）
-          ossutil cp --recursive oss://$ALIYUN_OSS_BUCKET/xurenlu/sslcat/releases/$VERSION/ \
-                     oss://$ALIYUN_OSS_BUCKET/latest/ \
-                     --update
-          
-          echo "✅ Successfully uploaded to OSS: oss://$ALIYUN_OSS_BUCKET/xurenlu/sslcat/releases/$VERSION/"
-
-      - name: Verify CDN Mirror upload
-        if: env.ALIYUN_ACCESS_KEY_ID != ''
-        env:
-          ALIYUN_ACCESS_KEY_ID: ${{ secrets.ALIYUN_ACCESS_KEY_ID }}
-          ALIYUN_OSS_BUCKET: ${{ secrets.ALIYUN_OSS_BUCKET }}
-        run: |
-          VERSION=${{ github.ref_name }}
-          echo "🔍 Verifying upload for version $VERSION..."
-          ossutil ls oss://$ALIYUN_OSS_BUCKET/xurenlu/sslcat/releases/$VERSION/ \
-                     --output-format json | jq -r '.objects[]?.key' | head -10
-          echo "✅ OSS upload verification completed"

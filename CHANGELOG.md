@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.100] - 2026-12-02
+
+### Changed
+
+- 停用 Git Server 与 Git 部署的启动、管理路由和管理界面入口，继续提供 Web 反向代理、证书与安全服务。
+- 发布包及安装器不再安装 Git 用户、Git Hook，也不再宣传 Git 部署；保留已有安装的数据和配置。
+
+### Fixed
+
+- 配置修改统一通过深拷贝事务保存后发布，读取使用当前配置快照；MCP resources 和证书工具在热重载后读取生效配置。
+
 ## [2.5.0-rc4] - 2026-11-29
 
 ### Fixed
