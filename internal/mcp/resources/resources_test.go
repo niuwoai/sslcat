@@ -317,3 +317,136 @@ func TestParseSince(t *testing.T) {
 		t.Errorf("rfc3339 parse failed: %v", got)
 	}
 }
+
+// TestReaders_UsePublishedConfigPerRead 回归热重载：每次读取 resource 都通过
+// CurrentConfig 取得当前已发布的配置快照，而不是启动时捕获的 Deps.Config。
+// 旧配置作为不可变对象保留，不能被读取/脱敏过程改写。
+func TestReaders_UsePublishedConfigPerRead(t *testing.T) {
+	d := newTestDeps(t)
+	defer d.Tasks.Close()
+	original := d.Config
+
+	// 记录原始配置的关键值，用于证明之后的读取没有改写到它。
+	origPassword := original.Admin.Password
+	origTokenHash := original.MCP.Tokens[0].TokenHash
+	origAPIKey := original.SSL.DNSProviders[0].APIKey
+
+	reloadDir := t.TempDir()
+	reloadAccessLog := filepath.Join(reloadDir, "access.log")
+	reloaded := &config.Config{
+		AdminPrefix: "/sslcat-panel",
+		Admin: config.AdminConfig{
+			Username: "admin",
+			Password: "rotated-password-value",
+		},
+		SSL: config.SSLConfig{Email: "reloaded@example.com"},
+		Server: config.ServerConfig{
+			AccessLogPath: reloadAccessLog,
+			ErrorLogPath:  filepath.Join(reloadDir, "error.log"),
+		},
+		Proxy: config.ProxyConfig{
+			Rules: []config.ProxyRule{{Domain: "reloaded.example.com", Enabled: true}},
+		},
+		Cluster: config.ClusterConfig{Mode: "standalone"},
+	}
+
+	published := original
+	loads := 0
+	d.CurrentConfig = func() *config.Config {
+		loads++
+		return published
+	}
+
+	reg := mcp.NewResourceRegistry()
+	if err := Register(reg, d); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	read := func(uri string) string {
+		t.Helper()
+		reader, _, ok := reg.Resolve(uri)
+		if !ok {
+			t.Fatalf("resource %q not resolvable", uri)
+		}
+		_, body, err := reader(context.Background(), uri, nil)
+		if err != nil {
+			t.Fatalf("read %q: %v", uri, err)
+		}
+		return body
+	}
+
+	// 发布新配置前：读到的是初始配置，并且每次读取只取一次快照。
+	loads = 0
+	before := read("sslcat://config/current")
+	if loads != 1 {
+		t.Errorf("config/current should load the config snapshot exactly once per read, got %d", loads)
+	}
+	if !strings.Contains(before, "a.example.com") || strings.Contains(before, "reloaded.example.com") {
+		t.Error("config/current should reflect the initial config before reload")
+	}
+
+	// 模拟热重载：只替换已发布指针，旧配置对象保持不变。
+	published = reloaded
+
+	loads = 0
+	after := read("sslcat://config/current")
+	if loads != 1 {
+		t.Errorf("config/current should load the config snapshot exactly once per read, got %d", loads)
+	}
+	for _, want := range []string{"reloaded.example.com", "reloaded@example.com"} {
+		if !strings.Contains(after, want) {
+			t.Errorf("config/current missing reloaded value %q", want)
+		}
+	}
+	if strings.Contains(after, "a.example.com") {
+		t.Error("config/current still serves the pre-reload config snapshot")
+	}
+	if strings.Contains(after, "rotated-password-value") {
+		t.Error("reloaded config password was not redacted")
+	}
+
+	// metrics 也必须跟随当前快照。
+	loads = 0
+	metricsBody := read("sslcat://metrics/snapshot")
+	if loads != 1 {
+		t.Errorf("metrics should load the config snapshot exactly once per read, got %d", loads)
+	}
+	var snap map[string]any
+	if err := json.Unmarshal([]byte(metricsBody), &snap); err != nil {
+		t.Fatalf("parse metrics: %v", err)
+	}
+	if snap["sites_total"].(float64) != 1 || snap["sites_enabled"].(float64) != 1 {
+		t.Errorf("metrics should reflect reloaded config: sites_total=%v sites_enabled=%v",
+			snap["sites_total"], snap["sites_enabled"])
+	}
+
+	// 日志 resource 同样按当前快照解析路径/来源。
+	if err := os.WriteFile(reloadAccessLog, []byte("127.0.0.1 reloaded-access-marker\n"), 0644); err != nil {
+		t.Fatalf("write reloaded access log: %v", err)
+	}
+	if body := read("sslcat://logs/access?limit=5"); !strings.Contains(body, "reloaded-access-marker") {
+		t.Error("logs/access should follow the reloaded access log path")
+	}
+	if body := read("sslcat://logs/error-sources"); strings.Contains(body, "b.example.com") {
+		t.Error("logs/error-sources should follow the reloaded config")
+	}
+
+	// 旧配置对象必须保持原样：脱敏在副本上完成，热重载是替换而非就地改写。
+	if original.Admin.Password != origPassword {
+		t.Error("reading resources mutated the original config password")
+	}
+	if original.MCP.Tokens[0].TokenHash != origTokenHash {
+		t.Error("reading resources mutated the original MCP token hash")
+	}
+	if original.SSL.DNSProviders[0].APIKey != origAPIKey {
+		t.Error("reading resources mutated the original DNS provider credentials")
+	}
+	if got := len(original.Proxy.Rules); got != 2 {
+		t.Errorf("original config proxy rules mutated: got %d", got)
+	}
+
+	// provider 返回 nil 时保持旧行为：回退到 Deps.Config。
+	d.CurrentConfig = func() *config.Config { return nil }
+	if fallback := read("sslcat://config/current"); !strings.Contains(fallback, "a.example.com") {
+		t.Error("nil CurrentConfig result should fall back to Deps.Config")
+	}
+}

@@ -39,12 +39,14 @@ func (s *Server) setupMCPRoutes() {
 	// 交给 MCP 的是深拷贝：写工具在副本上原地修改，读工具看到的是挂载当时的配置。
 	var deps *mcptools.Deps
 	deps = &mcptools.Deps{
-		Version:    s.version,
-		Config:     s.configSnapshot(),
-		ConfigFile: s.config.ConfigFile,
-		SSL:        s.sslManager,
-		Proxy:      s.proxyManager,
-		Tasks:      taskReg,
+		Version:       s.version,
+		Config:        s.configSnapshot(),
+		ConfigFile:    s.config.ConfigFile,
+		SSL:           s.sslManager,
+		Proxy:         s.proxyManager,
+		Tasks:         taskReg,
+		CurrentConfig: s.configSnapshot,
+		EditConfig:    s.updateConfig,
 		// 写类 tool 改完副本后从这里提交，走统一的保存与热重载，而不是直接写盘。
 		SaveConfig: func() error {
 			return s.commitEditedConfig(deps.Config)
@@ -85,12 +87,13 @@ func (s *Server) setupMCPRoutes() {
 	// 3. Resource 注册中心
 	resourceReg := mcp.NewResourceRegistry()
 	if err := mcpresources.Register(resourceReg, &mcpresources.Deps{
-		Version:    s.version,
-		Config:     s.configSnapshot(),
-		ConfigFile: s.config.ConfigFile,
-		SSL:        s.sslManager,
-		Proxy:      s.proxyManager,
-		Tasks:      taskReg,
+		Version:       s.version,
+		Config:        s.configSnapshot(),
+		CurrentConfig: s.configSnapshot,
+		ConfigFile:    s.config.ConfigFile,
+		SSL:           s.sslManager,
+		Proxy:         s.proxyManager,
+		Tasks:         taskReg,
 	}); err != nil {
 		s.log.WithError(err).Error("register MCP resources failed; MCP service NOT mounted")
 		return

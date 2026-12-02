@@ -207,11 +207,8 @@ func siteAddTool(d *Deps) *mcp.Tool {
 					return mcp.ErrorResult(fmt.Sprintf("backend[%d]: %v", i, err)), nil
 				}
 			}
-			if d.Config == nil {
+			if d.Config == nil && d.EditConfig == nil {
 				return mcp.ErrorResult("config not loaded"), nil
-			}
-			if findRuleIndex(d.Config.Proxy.Rules, p.Domain) >= 0 {
-				return mcp.ErrorResult(fmt.Sprintf("domain %q already exists; use site_update", p.Domain)), nil
 			}
 
 			enabled := true
@@ -239,11 +236,14 @@ func siteAddTool(d *Deps) *mcp.Tool {
 				rule.ExpectedStatusCode = orDefault(p.HealthCheck.ExpectedStatus, 200)
 			}
 
-			d.Config.Proxy.Rules = append(d.Config.Proxy.Rules, rule)
-			if err := d.saveConfig(); err != nil {
-				// 回滚内存
-				d.Config.Proxy.Rules = d.Config.Proxy.Rules[:len(d.Config.Proxy.Rules)-1]
-				return mcp.ErrorResult("save config failed: " + err.Error()), nil
+			if _, err := d.editConfig(func(cfg *config.Config) error {
+				if findRuleIndex(cfg.Proxy.Rules, p.Domain) >= 0 {
+					return newEditError("domain %q already exists; use site_update", p.Domain)
+				}
+				cfg.Proxy.Rules = append(cfg.Proxy.Rules, rule)
+				return nil
+			}); err != nil {
+				return editErrorResult(err), nil
 			}
 			if d.EnsureCert != nil && rule.Enabled {
 				d.EnsureCert(rule.Domain)
@@ -319,25 +319,8 @@ func siteUpdateHandler(d *Deps) mcp.ToolHandler {
 		if err := validateDomain(p.Domain); err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
-		if d.Config == nil {
+		if d.Config == nil && d.EditConfig == nil {
 			return mcp.ErrorResult("config not loaded"), nil
-		}
-		idx := findRuleIndex(d.Config.Proxy.Rules, p.Domain)
-		if idx < 0 {
-			return mcp.ErrorResult(fmt.Sprintf("site %q not found", p.Domain)), nil
-		}
-		// 备份用于回滚
-		backup := d.Config.Proxy.Rules[idx]
-		r := &d.Config.Proxy.Rules[idx]
-
-		if p.Enabled != nil {
-			r.Enabled = *p.Enabled
-		}
-		if p.SSLOnly != nil {
-			r.SSLOnly = *p.SSLOnly
-		}
-		if p.OptimizeHostHeader != nil {
-			r.OptimizeHostHeader = *p.OptimizeHostHeader
 		}
 		// 后端：传 backends 用之；否则 backend 单后端；都不传不动
 		var newBackends []backendArg
@@ -349,31 +332,50 @@ func siteUpdateHandler(d *Deps) mcp.ToolHandler {
 		if newBackends != nil {
 			for i, b := range newBackends {
 				if err := validateBackend(b); err != nil {
-					d.Config.Proxy.Rules[idx] = backup
 					return mcp.ErrorResult(fmt.Sprintf("backend[%d]: %v", i, err)), nil
 				}
 			}
-			r.Backends = toProxyBackends(newBackends)
-			// 旧字段兼容
-			if len(r.Backends) == 1 {
-				r.Target = r.Backends[0].Host
-				r.Port = r.Backends[0].Port
-			} else {
-				r.Target = ""
-				r.Port = 0
-			}
-			// 清掉旧 LB 兼容字段，避免混乱
-			r.LoadBalancerBackends = nil
-			r.LoadBalancerEnabled = false
 		}
 
-		if err := d.saveConfig(); err != nil {
-			d.Config.Proxy.Rules[idx] = backup
-			return mcp.ErrorResult("save config failed: " + err.Error()), nil
+		var updated config.ProxyRule
+		if _, err := d.editConfig(func(cfg *config.Config) error {
+			idx := findRuleIndex(cfg.Proxy.Rules, p.Domain)
+			if idx < 0 {
+				return newEditError("site %q not found", p.Domain)
+			}
+			r := &cfg.Proxy.Rules[idx]
+
+			if p.Enabled != nil {
+				r.Enabled = *p.Enabled
+			}
+			if p.SSLOnly != nil {
+				r.SSLOnly = *p.SSLOnly
+			}
+			if p.OptimizeHostHeader != nil {
+				r.OptimizeHostHeader = *p.OptimizeHostHeader
+			}
+			if newBackends != nil {
+				r.Backends = toProxyBackends(newBackends)
+				// 旧字段兼容
+				if len(r.Backends) == 1 {
+					r.Target = r.Backends[0].Host
+					r.Port = r.Backends[0].Port
+				} else {
+					r.Target = ""
+					r.Port = 0
+				}
+				// 清掉旧 LB 兼容字段，避免混乱
+				r.LoadBalancerBackends = nil
+				r.LoadBalancerEnabled = false
+			}
+			updated = *r
+			return nil
+		}); err != nil {
+			return editErrorResult(err), nil
 		}
 		return mcp.TextResult(map[string]any{
 			"ok":   true,
-			"site": summarizeRule(r),
+			"site": summarizeRule(&updated),
 		}), nil
 	}
 }
@@ -420,32 +422,39 @@ func siteToggleHandler(d *Deps, enable bool) mcp.ToolHandler {
 		if err := validateDomain(p.Domain); err != nil {
 			return mcp.ErrorResult(err.Error()), nil
 		}
-		if d.Config == nil {
+		if d.Config == nil && d.EditConfig == nil {
 			return mcp.ErrorResult("config not loaded"), nil
 		}
-		idx := findRuleIndex(d.Config.Proxy.Rules, p.Domain)
-		if idx < 0 {
-			return mcp.ErrorResult(fmt.Sprintf("site %q not found", p.Domain)), nil
+		var site config.ProxyRule
+		noOp, err := d.editConfig(func(cfg *config.Config) error {
+			idx := findRuleIndex(cfg.Proxy.Rules, p.Domain)
+			if idx < 0 {
+				return newEditError("site %q not found", p.Domain)
+			}
+			if cfg.Proxy.Rules[idx].Enabled == enable {
+				site = cfg.Proxy.Rules[idx]
+				return errEditNoOp
+			}
+			cfg.Proxy.Rules[idx].Enabled = enable
+			site = cfg.Proxy.Rules[idx]
+			return nil
+		})
+		if err != nil {
+			return editErrorResult(err), nil
 		}
-		old := d.Config.Proxy.Rules[idx].Enabled
-		if old == enable {
+		if noOp {
 			return mcp.TextResult(map[string]any{
-				"ok":      true,
-				"no_op":   true,
-				"site":    summarizeRule(&d.Config.Proxy.Rules[idx]),
+				"ok":    true,
+				"no_op": true,
+				"site":  summarizeRule(&site),
 			}), nil
-		}
-		d.Config.Proxy.Rules[idx].Enabled = enable
-		if err := d.saveConfig(); err != nil {
-			d.Config.Proxy.Rules[idx].Enabled = old
-			return mcp.ErrorResult("save config failed: " + err.Error()), nil
 		}
 		if enable && d.EnsureCert != nil {
 			d.EnsureCert(p.Domain)
 		}
 		return mcp.TextResult(map[string]any{
 			"ok":   true,
-			"site": summarizeRule(&d.Config.Proxy.Rules[idx]),
+			"site": summarizeRule(&site),
 		}), nil
 	}
 }
@@ -481,14 +490,18 @@ func siteDeleteTool(d *Deps) *mcp.Tool {
 			if err := validateDomain(p.Domain); err != nil {
 				return mcp.ErrorResult(err.Error()), nil
 			}
-			if d.Config == nil {
+			if d.Config == nil && d.EditConfig == nil {
 				return mcp.ErrorResult("config not loaded"), nil
 			}
-			idx := findRuleIndex(d.Config.Proxy.Rules, p.Domain)
+			cfg := d.currentConfig()
+			if cfg == nil {
+				return mcp.ErrorResult("config not loaded"), nil
+			}
+			idx := findRuleIndex(cfg.Proxy.Rules, p.Domain)
 			if idx < 0 {
 				return mcp.ErrorResult(fmt.Sprintf("site %q not found", p.Domain)), nil
 			}
-			rule := d.Config.Proxy.Rules[idx]
+			rule := cfg.Proxy.Rules[idx]
 
 			// 未确认：返回 dry-run 预演 + confirm_token
 			if !caller.Confirmed {
@@ -497,27 +510,29 @@ func siteDeleteTool(d *Deps) *mcp.Tool {
 					"confirm_token":         caller.ConfirmToken,
 					"message":               fmt.Sprintf("即将删除站点 %q。这是 dry-run 预演——若确定执行，请再次调用本工具，并在 arguments 中加入 \"confirm\": \"<token>\"（token 见下方 confirm_token 字段，60 秒内有效）。", p.Domain),
 					"preview": map[string]any{
-						"action":  "delete",
-						"site":    summarizeRule(&rule),
-						"note":    "本操作不会删除证书。如需一并清理，调用 cert_delete。",
+						"action": "delete",
+						"site":   summarizeRule(&rule),
+						"note":   "本操作不会删除证书。如需一并清理，调用 cert_delete。",
 					},
 				}), nil
 			}
 
 			// 已确认：真正执行
-			d.Config.Proxy.Rules = append(d.Config.Proxy.Rules[:idx], d.Config.Proxy.Rules[idx+1:]...)
-			if err := d.saveConfig(); err != nil {
-				// 回滚
-				newRules := make([]config.ProxyRule, 0, len(d.Config.Proxy.Rules)+1)
-				newRules = append(newRules, d.Config.Proxy.Rules[:idx]...)
-				newRules = append(newRules, rule)
-				newRules = append(newRules, d.Config.Proxy.Rules[idx:]...)
-				d.Config.Proxy.Rules = newRules
-				return mcp.ErrorResult("save config failed: " + err.Error()), nil
+			var deleted config.ProxyRule
+			if _, err := d.editConfig(func(cfg *config.Config) error {
+				cur := findRuleIndex(cfg.Proxy.Rules, p.Domain)
+				if cur < 0 {
+					return newEditError("site %q not found", p.Domain)
+				}
+				deleted = cfg.Proxy.Rules[cur]
+				cfg.Proxy.Rules = append(cfg.Proxy.Rules[:cur], cfg.Proxy.Rules[cur+1:]...)
+				return nil
+			}); err != nil {
+				return editErrorResult(err), nil
 			}
 			return mcp.TextResult(map[string]any{
 				"ok":           true,
-				"deleted_site": summarizeRule(&rule),
+				"deleted_site": summarizeRule(&deleted),
 			}), nil
 		},
 	}

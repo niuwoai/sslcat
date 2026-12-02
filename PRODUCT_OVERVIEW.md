@@ -2,11 +2,14 @@
 
 > 最后更新：2026-11-29 | 当前版本：v2.5.0-rc4
 
-## 项目简介
+SSLcat 面向需要管理多个站点的运维人员，提供反向代理、TLS 证书管理、安全防护和 Web 管理后台。
 
-SSLcat 是一个集成反向代理、SSL 证书管理、安全防护和运维管理后台的 Go 服务。
+## 当前能力与运行
 
-## 核心功能
+- HTTP/HTTPS 代理、负载均衡、自动证书申请与续期。
+- WAF、限流、威胁情报、CLI / MCP 管理及运行监控。
+- Go + SQLite 后端，React / TypeScript / Vite 前端，支持 systemd 部署。
+- 构建：`go build -o sslcat .`；运行：`./sslcat --config /etc/sslcat/sslcat.conf`。
 
 - HTTP/HTTPS 反向代理与站点管理
 - 保留生产已有的静态站点 Basic Auth，并在管理 API 与 CLI 输出中隐藏密码哈希
@@ -25,7 +28,12 @@ SSLcat 是一个集成反向代理、SSL 证书管理、安全防护和运维管
 - 上游连接池具备单主机总连接上限，慢上游不会无限扩张拨号 goroutine
 - 异步轮转日志使用有界队列并在停机时可靠排空
 
-## 技术栈
+| 文档 | 内容 |
+| --- | --- |
+| [产品细节](docs/product/details.md) | 既有功能说明与历史设计 |
+| [设计审查](docs/design-review.md) | 风险、整改顺序及验收要求 |
+| [目录约定](docs/repository-layout.md) | 脚本、示例与历史报告的位置 |
+| [更新记录](CHANGELOG.md) | 当前版本及历史归档入口 |
 
 - 后端：Go 1.27.4、SQLite、net/http；macOS 构建产物最低支持 macOS 13。
 - 前端：React 18、TypeScript 5.9、Vite 7；依赖选择与验证记录见 [依赖维护记录](docs/zh/development/dependency-maintenance-20261120.md)。

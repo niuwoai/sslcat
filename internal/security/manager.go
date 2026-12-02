@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/xurenlu/sslcat/internal/config"
@@ -69,8 +70,25 @@ type watchedSecurityFileState struct {
 const securityFileWatchInterval = 5 * time.Second
 
 // Manager 安全管理器
+//
+// 配置快照约定：
+//   - 配置写入只发生在 NewManager / Reload，且都在 m.mutex 写锁内；
+//   - 请求热路径（LogAccess / CheckIPAccess / getBlockFile 等）统一通过
+//     currentConfig() 用 atomic.Pointer 无锁读取，不再直接读 m.config，
+//     因此 Reload 中的指针替换不会与并发请求读取产生数据竞态；
+//   - 余量：快照指向的仍是调用方共享的 *config.Config。其他组件
+//     （main.go 把同一 cfg 交给 Web/proxy/security，Web API 仍会就地把
+//     该结构体字段写回）对该结构体字段的原地写不在本包控制范围内，
+//     本包只保证"指针替换"的原子发布；要彻底消除字段级竞争，需要
+//     config 层提供不可变快照或深拷贝后再发布。
 type Manager struct {
-	config            *config.Config
+	// config 为兼容字段：仅 NewManager / Reload 在 m.mutex 保护下写入，
+	// 包内读取一律走 currentConfig()。
+	config *config.Config
+
+	// configSnapshot 是 m.config 的原子发布快照，供请求热路径无锁读取。
+	configSnapshot atomic.Pointer[config.Config]
+
 	accessLogs        map[string][]AccessLog
 	blockedIPs        map[string]BlockedIP
 	blockedUserAgents map[string]BlockedUserAgent // User-Agent封禁列表
@@ -89,9 +107,11 @@ type Manager struct {
 	stopChan              chan struct{}
 	stopOnce              sync.Once
 	// TLS 指纹持久化
-	tlsFPRotator   *logger.Rotator
-	geoIPService   *GeoIPService
-	corsMiddleware *CORSMiddleware
+	tlsFPRotator *logger.Rotator
+	geoIPService *GeoIPService
+
+	// corsMiddleware 为原子发布快照，避免 Reload 替换与请求读取竞争
+	corsMiddleware atomic.Pointer[CORSMiddleware]
 
 	// IP白名单
 	whitelistEntries map[string]WhitelistEntry // value -> WhitelistEntry
@@ -144,7 +164,7 @@ func NewManager(cfg *config.Config) *Manager {
 		})
 	}
 
-	return &Manager{
+	manager := &Manager{
 		config:                cfg,
 		accessLogs:            make(map[string][]AccessLog),
 		blockedIPs:            make(map[string]BlockedIP),
@@ -158,7 +178,6 @@ func NewManager(cfg *config.Config) *Manager {
 		totpOnlyLastAttempts:  make(map[string][]time.Time),
 		stopChan:              make(chan struct{}),
 		geoIPService:          geoIPService,
-		corsMiddleware:        corsMiddleware,
 		whitelistEntries:      make(map[string]WhitelistEntry),
 		log: logrus.WithFields(logrus.Fields{
 			"component": "security_manager",
@@ -174,6 +193,29 @@ func NewManager(cfg *config.Config) *Manager {
 		blockedPersistCh:    make(chan struct{}, 1),
 		whitelistPersistCh:  make(chan struct{}, 1),
 	}
+
+	// 一次性发布启动时的配置/CORS 快照，之后请求热路径只做原子读取
+	manager.configSnapshot.Store(cfg)
+	manager.corsMiddleware.Store(corsMiddleware)
+	return manager
+}
+
+// emptyConfigSnapshot 供零值 Manager 兜底，避免请求热路径解引用 nil 配置。
+var emptyConfigSnapshot = &config.Config{}
+
+// currentConfig 返回最近一次发布的配置快照。
+// 通过 atomic.Pointer 无锁读取，因此不会与 Reload 的配置指针替换产生竞态；
+// 调用方可以在持有 m.mutex 的情况下安全调用（本方法不加锁，不会重入死锁）。
+func (m *Manager) currentConfig() *config.Config {
+	if cfg := m.configSnapshot.Load(); cfg != nil {
+		return cfg
+	}
+	// 只有未经 NewManager 构造的零值 Manager 才会走到这里；
+	// 该场景不存在并发发布，读兼容字段与旧行为一致。
+	if cfg := m.config; cfg != nil {
+		return cfg
+	}
+	return emptyConfigSnapshot
 }
 
 // GetName 获取组件名称
@@ -187,6 +229,8 @@ func (m *Manager) Reload(newConfig *config.Config) error {
 	defer m.mutex.Unlock()
 
 	m.log.Info("Reloading security manager configuration")
+	// 兼容字段与内存设置都在写锁内更新；配置快照最后发布，
+	// 请求热路径要么看到旧配置、要么看到完整的新配置指针，不会读到中间态。
 	m.config = newConfig
 
 	// 重新初始化 CORS 中间件
@@ -200,7 +244,7 @@ func (m *Manager) Reload(newConfig *config.Config) error {
 		MaxAge:              newConfig.Security.CORS.MaxAge,
 		AllowPrivateNetwork: newConfig.Security.CORS.AllowPrivateNetwork,
 	}
-	m.corsMiddleware = NewCORSMiddleware(corsConfig)
+	m.corsMiddleware.Store(NewCORSMiddleware(corsConfig))
 
 	// 更新内存泄漏防护设置
 	m.maxAccessLogEntries = newConfig.Security.MaxAccessLogEntries
@@ -213,6 +257,9 @@ func (m *Manager) Reload(newConfig *config.Config) error {
 	if newConfig.Security.CleanupIntervalMin > 0 {
 		m.cleanupInterval = time.Duration(newConfig.Security.CleanupIntervalMin) * time.Minute
 	}
+
+	// 原子发布配置快照：并发请求读取不再依赖 m.mutex，也不与指针替换竞争
+	m.configSnapshot.Store(newConfig)
 
 	return nil
 }
@@ -436,7 +483,7 @@ func (m *Manager) LogAccess(ip, userAgent, path string, success bool) {
 	now := time.Now()
 
 	func() {
-		if success && !m.config.Security.EnableUAFilter {
+		if success && !m.currentConfig().Security.EnableUAFilter {
 			if !m.mutex.TryLock() {
 				return
 			}
@@ -446,7 +493,7 @@ func (m *Manager) LogAccess(ip, userAgent, path string, success bool) {
 		defer m.mutex.Unlock()
 
 		// 检查User-Agent是否合法
-		if m.config.Security.EnableUAFilter && !m.isValidUserAgent(userAgent) {
+		if m.currentConfig().Security.EnableUAFilter && !m.isValidUserAgent(userAgent) {
 			m.log.Warnf("Suspicious User-Agent: %s from %s", userAgent, ip)
 			// 记录1分钟/5分钟窗口内的无效UA
 			m.uaInvalid1Min[ip] = append(m.uaInvalid1Min[ip], now)
@@ -470,11 +517,11 @@ func (m *Manager) LogAccess(ip, userAgent, path string, success bool) {
 			m.uaInvalid5Min[ip] = pruned5
 
 			// 阈值（配置可调，未配置则使用默认）
-			max1 := m.config.Security.UAInvalidMax1Min
+			max1 := m.currentConfig().Security.UAInvalidMax1Min
 			if max1 <= 0 {
 				max1 = 30
 			}
-			max5 := m.config.Security.UAInvalidMax5Min
+			max5 := m.currentConfig().Security.UAInvalidMax5Min
 			if max5 <= 0 {
 				max5 = 100
 			}
@@ -543,7 +590,7 @@ func (m *Manager) LogTLSFingerprint(fingerprint, ip string) {
 
 		arr := append(m.tlsFPCounts[fingerprint], now)
 		// 清理窗口外
-		window := time.Duration(m.config.Security.TLSFingerprintWindowSec) * time.Second
+		window := time.Duration(m.currentConfig().Security.TLSFingerprintWindowSec) * time.Second
 		if window <= 0 {
 			window = time.Minute
 		}
@@ -557,7 +604,7 @@ func (m *Manager) LogTLSFingerprint(fingerprint, ip string) {
 		m.tlsFPCounts[fingerprint] = pruned
 
 		// 阈值告警检查(只记录是否需要告警,不在锁内打日志)
-		maxPerMin := m.config.Security.TLSFingerprintMaxPerMin
+		maxPerMin := m.currentConfig().Security.TLSFingerprintMaxPerMin
 		if maxPerMin <= 0 {
 			maxPerMin = 6000
 		}
@@ -591,7 +638,7 @@ func (m *Manager) GetTLSFingerprintStats() []TLSFPStat {
 	m.mutex.RLock()
 	defer m.mutex.RUnlock()
 	now := time.Now()
-	window := time.Duration(m.config.Security.TLSFingerprintWindowSec) * time.Second
+	window := time.Duration(m.currentConfig().Security.TLSFingerprintWindowSec) * time.Second
 	if window <= 0 {
 		window = time.Minute
 	}
@@ -609,7 +656,7 @@ func (m *Manager) GetTLSFingerprintStats() []TLSFPStat {
 		}
 	}
 	sort.Slice(tmp, func(i, j int) bool { return tmp[i].Count > tmp[j].Count })
-	topN := m.config.Security.TLSFingerprintTopN
+	topN := m.currentConfig().Security.TLSFingerprintTopN
 	if topN <= 0 {
 		topN = 20
 	}
@@ -629,7 +676,7 @@ func (m *Manager) GetTLSFingerprintStatsEx() []TLSFPStatEx {
 	m.mutex.RLock()
 	defer m.mutex.RUnlock()
 	now := time.Now()
-	window := time.Duration(m.config.Security.TLSFingerprintWindowSec) * time.Second
+	window := time.Duration(m.currentConfig().Security.TLSFingerprintWindowSec) * time.Second
 	if window <= 0 {
 		window = time.Minute
 	}
@@ -651,7 +698,7 @@ func (m *Manager) GetTLSFingerprintStatsEx() []TLSFPStatEx {
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Count > out[j].Count })
-	if top := m.config.Security.TLSFingerprintTopN; top > 0 && len(out) > top {
+	if top := m.currentConfig().Security.TLSFingerprintTopN; top > 0 && len(out) > top {
 		out = out[:top]
 	}
 	return out
@@ -688,11 +735,11 @@ func (m *Manager) checkAndBlockLocked(ip string, now time.Time) string {
 	// 检查5分钟内失败次数
 	fiveMinAttempts := len(m.lastAttempts[ip])
 	// 封禁条件
-	maxAttempts := m.config.Security.MaxAttempts
+	maxAttempts := m.currentConfig().Security.MaxAttempts
 	if maxAttempts <= 0 {
 		maxAttempts = 900
 	}
-	maxAttempts5Min := m.config.Security.MaxAttempts5Min
+	maxAttempts5Min := m.currentConfig().Security.MaxAttempts5Min
 	if maxAttempts5Min <= 0 {
 		maxAttempts5Min = 3000
 	}
@@ -736,7 +783,7 @@ func (m *Manager) blockIPLocked(ip, reason string, now time.Time) bool {
 		IP:         ip,
 		Reason:     reason,
 		BlockTime:  now,
-		ExpireTime: now.Add(m.config.Security.BlockDuration),
+		ExpireTime: now.Add(m.currentConfig().Security.BlockDuration),
 	}
 	return true
 }
@@ -850,7 +897,7 @@ func (m *Manager) isValidUserAgent(userAgent string) bool {
 	if userAgent == "" {
 		return false
 	}
-	for _, allowed := range m.config.Security.AllowedUserAgents {
+	for _, allowed := range m.currentConfig().Security.AllowedUserAgents {
 		if strings.Contains(userAgent, allowed) {
 			return true
 		}
@@ -871,7 +918,7 @@ func (m *Manager) CheckIPAccess(ip string) (bool, string) {
 	}
 
 	// 检查IP白名单
-	if len(m.config.Security.IPWhitelist) > 0 {
+	if len(m.currentConfig().Security.IPWhitelist) > 0 {
 		if !m.isInWhitelist(ip) {
 			return false, "IP is not in whitelist"
 		}
@@ -893,7 +940,7 @@ func (m *Manager) CheckIPAccess(ip string) (bool, string) {
 
 // isInBlacklist 检查IP是否在黑名单中
 func (m *Manager) isInBlacklist(ip string) bool {
-	for _, blockedIP := range m.config.Security.IPBlacklist {
+	for _, blockedIP := range m.currentConfig().Security.IPBlacklist {
 		if m.matchIPOrCIDR(ip, blockedIP) {
 			return true
 		}
@@ -903,7 +950,7 @@ func (m *Manager) isInBlacklist(ip string) bool {
 
 // isInWhitelist 检查IP是否在白名单中
 func (m *Manager) isInWhitelist(ip string) bool {
-	for _, allowedIP := range m.config.Security.IPWhitelist {
+	for _, allowedIP := range m.currentConfig().Security.IPWhitelist {
 		if m.matchIPOrCIDR(ip, allowedIP) {
 			return true
 		}
@@ -933,9 +980,9 @@ func (m *Manager) matchIPOrCIDR(ip, pattern string) bool {
 	return network.Contains(clientIP)
 }
 
-// GetCORSMiddleware 获取CORS中间件
+// GetCORSMiddleware 获取CORS中间件（原子快照，避免与 Reload 竞争）
 func (m *Manager) GetCORSMiddleware() *CORSMiddleware {
-	return m.corsMiddleware
+	return m.corsMiddleware.Load()
 }
 
 // UpdateCORSConfig 更新CORS配置
@@ -950,7 +997,7 @@ func (m *Manager) UpdateCORSConfig(config config.CORSConfig) {
 		MaxAge:              config.MaxAge,
 		AllowPrivateNetwork: config.AllowPrivateNetwork,
 	}
-	m.corsMiddleware = NewCORSMiddleware(corsConfig)
+	m.corsMiddleware.Store(NewCORSMiddleware(corsConfig))
 	m.log.Info("CORS configuration updated")
 }
 
@@ -1085,7 +1132,15 @@ func writeJSONLinesAtomically(targetPath string, lines [][]byte) error {
 
 // cleanupTask 清理任务
 func (m *Manager) cleanupTask() {
-	ticker := time.NewTicker(m.cleanupInterval)
+	// 在锁内取一次清理间隔，避免与 Reload 的字段更新竞争
+	m.mutex.RLock()
+	interval := m.cleanupInterval
+	m.mutex.RUnlock()
+	if interval <= 0 {
+		// 配置未设置清理间隔时使用默认值，避免 NewTicker(0) panic
+		interval = 5 * time.Minute
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
 	for {
@@ -1189,7 +1244,7 @@ func (m *Manager) cleanup() {
 	// 清理过期的 TLS 指纹计数
 	for fp, times := range m.tlsFPCounts {
 		var validTimes []time.Time
-		window := time.Duration(m.config.Security.TLSFingerprintWindowSec) * time.Second
+		window := time.Duration(m.currentConfig().Security.TLSFingerprintWindowSec) * time.Second
 		if window <= 0 {
 			window = time.Minute
 		}
@@ -1562,7 +1617,7 @@ func (m *Manager) CheckTOTPOnlyLoginSecurity(ip string) (bool, string, bool) {
 			IP:         ip,
 			Reason:     blockReason,
 			BlockTime:  now,
-			ExpireTime: now.Add(m.config.Security.BlockDuration),
+			ExpireTime: now.Add(m.currentConfig().Security.BlockDuration),
 		}
 	}
 	m.mutex.Unlock()
@@ -1601,12 +1656,12 @@ func (m *Manager) ClearTOTPOnlyLoginAttempts(ip string) {
 }
 
 func (m *Manager) getBlockFile() string {
-	m.mutex.RLock()
-	defer m.mutex.RUnlock()
-	if m.config == nil {
+	// 走原子配置快照读取：调用方可能持有 m.mutex（避免锁内重复加锁死锁）
+	cfg := m.currentConfig()
+	if cfg == nil {
 		return ""
 	}
-	return m.config.Security.BlockFile
+	return cfg.Security.BlockFile
 }
 
 func whitelistFileFromBlockFile(blockFile string) string {

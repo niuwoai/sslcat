@@ -3,6 +3,8 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/xurenlu/sslcat/internal/config"
@@ -27,6 +29,16 @@ type Deps struct {
 	// EnsureCert 在新增/启用 ssl_only 站点时异步预取证书。可选。
 	EnsureCert func(domain string)
 
+	// EditConfig 以事务方式编辑配置：回调收到一份【候选配置】副本，
+	// 只有回调返回 nil 且候选配置保存成功后才发布为运行配置；
+	// 回调返回错误或保存失败时运行配置保持不变。
+	// nil 时退化为旧的“直接改 Deps.Config + SaveConfig”行为（失败时回滚）。
+	EditConfig func(fn func(*config.Config) error) error
+
+	// CurrentConfig 返回当前配置的只读快照，读类逻辑优先使用。
+	// nil 或返回 nil 时 fallback 到 Deps.Config。
+	CurrentConfig func() *config.Config
+
 	// Tasks 长任务注册表，cert_issue / cert_renew 等异步 tool 用。可为 nil（功能降级）。
 	Tasks *mcp.TaskRegistry
 }
@@ -40,6 +52,92 @@ func (d *Deps) saveConfig() error {
 		return nil
 	}
 	return d.Config.Save(d.ConfigFile)
+}
+
+// currentConfig 返回当前配置快照：优先 Deps.CurrentConfig，否则 Deps.Config。
+func (d *Deps) currentConfig() *config.Config {
+	if d.CurrentConfig != nil {
+		if cfg := d.CurrentConfig(); cfg != nil {
+			return cfg
+		}
+	}
+	return d.Config
+}
+
+// editError 携带需要原样返回给调用方的错误文本（校验失败、conflict、not found 等），
+// 以便与“保存配置失败”区分开。
+type editError struct{ text string }
+
+func (e *editError) Error() string { return e.text }
+
+func newEditError(format string, args ...any) *editError {
+	return &editError{text: fmt.Sprintf(format, args...)}
+}
+
+// errEditNoOp 表示回调判定无需改动。不会触发保存，由 handler 返回 no_op 响应。
+var errEditNoOp = errors.New("mcp: config edit is a no-op")
+
+// editConfig 执行一次配置编辑事务，返回 noOp 表示未做任何改动（未保存）。
+//
+//   - Deps.EditConfig != nil：在 Web 层提供的候选副本上执行 fn，保存成功后由 Web 层发布。
+//   - 否则保持旧行为：直接改 Deps.Config 并 saveConfig；fn 报错或保存失败时用深拷贝回滚 Rules。
+func (d *Deps) editConfig(fn func(*config.Config) error) (noOp bool, err error) {
+	if d.EditConfig != nil {
+		if err := d.EditConfig(fn); err != nil {
+			if errors.Is(err, errEditNoOp) {
+				return true, nil
+			}
+			return false, err
+		}
+		return false, nil
+	}
+
+	cfg := d.Config
+	if cfg == nil {
+		return false, newEditError("config not loaded")
+	}
+	backup, cloneErr := cloneProxyRules(cfg.Proxy.Rules)
+	if cloneErr != nil {
+		return false, fmt.Errorf("snapshot proxy rules: %w", cloneErr)
+	}
+	if err := fn(cfg); err != nil {
+		cfg.Proxy.Rules = backup
+		if errors.Is(err, errEditNoOp) {
+			return true, nil
+		}
+		return false, err
+	}
+	if err := d.saveConfig(); err != nil {
+		cfg.Proxy.Rules = backup
+		return false, err
+	}
+	return false, nil
+}
+
+// editErrorResult 把 editConfig 返回的错误映射成 tool 错误结果：
+// 校验类错误原样返回，其它（保存失败等）加统一前缀。
+func editErrorResult(err error) mcp.ToolResult {
+	var ee *editError
+	if errors.As(err, &ee) {
+		return mcp.ErrorResult(ee.text)
+	}
+	return mcp.ErrorResult("save config failed: " + err.Error())
+}
+
+// cloneProxyRules 深拷贝规则列表，供无 EditConfig 时的回滚使用。
+func cloneProxyRules(rules []config.ProxyRule) ([]config.ProxyRule, error) {
+	if rules == nil {
+		return nil, nil
+	}
+	raw, err := json.Marshal(rules)
+	if err != nil {
+		return nil, err
+	}
+	var out []config.ProxyRule
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // RegisterReadOnly 注册 P1 的 4 个只读 tool。
@@ -78,16 +176,20 @@ func versionInfoTool(d *Deps) *mcp.Tool {
 		InputSchema: emptyObjectSchema,
 		Scope:       mcp.ScopeRead,
 		Handler: func(ctx context.Context, args json.RawMessage, caller *mcp.CallContext) (mcp.ToolResult, error) {
+			cfg := d.currentConfig()
+			if cfg == nil {
+				return mcp.ErrorResult("config not loaded"), nil
+			}
 			payload := map[string]any{
 				"app":              "sslcat",
 				"version":          d.Version,
 				"build":            d.BuildID,
 				"mcp_protocol":     mcp.ProtocolVersion,
-				"cluster_mode":     d.Config.GetClusterMode(),
-				"node_id":          d.Config.GetNodeID(),
-				"node_name":        d.Config.GetNodeName(),
+				"cluster_mode":     cfg.GetClusterMode(),
+				"node_id":          cfg.GetNodeID(),
+				"node_name":        cfg.GetNodeName(),
 				"server_time":      time.Now().Format(time.RFC3339),
-				"admin_prefix":     d.Config.AdminPrefix,
+				"admin_prefix":     cfg.AdminPrefix,
 				"config_file_path": d.ConfigFile,
 			}
 			if d.Proxy != nil {
@@ -138,7 +240,11 @@ func siteListTool(d *Deps) *mcp.Tool {
 			if len(args) > 0 {
 				_ = json.Unmarshal(args, &p)
 			}
-			rules := d.Config.Proxy.Rules
+			cfg := d.currentConfig()
+			if cfg == nil {
+				return mcp.ErrorResult("config not loaded"), nil
+			}
+			rules := cfg.Proxy.Rules
 			out := make([]siteSummary, 0, len(rules))
 			for i := range rules {
 				r := &rules[i]
@@ -298,7 +404,11 @@ func proxyRouteListTool(d *Deps) *mcp.Tool {
 			if len(args) > 0 {
 				_ = json.Unmarshal(args, &p)
 			}
-			rules := d.Config.Proxy.Rules
+			cfg := d.currentConfig()
+			if cfg == nil {
+				return mcp.ErrorResult("config not loaded"), nil
+			}
+			rules := cfg.Proxy.Rules
 			out := make([]proxyRouteDetail, 0, len(rules))
 			for i := range rules {
 				r := &rules[i]
@@ -309,9 +419,9 @@ func proxyRouteListTool(d *Deps) *mcp.Tool {
 			}
 			return mcp.TextResult(map[string]any{
 				"total":                           len(out),
-				"unmatched_behavior":              d.Config.Proxy.UnmatchedBehavior,
-				"unmatched_redirect":              d.Config.Proxy.UnmatchedRedirectURL,
-				"default_resp_header_timeout_sec": d.Config.Proxy.DefaultResponseHeaderTimeoutSec,
+				"unmatched_behavior":              cfg.Proxy.UnmatchedBehavior,
+				"unmatched_redirect":              cfg.Proxy.UnmatchedRedirectURL,
+				"default_resp_header_timeout_sec": cfg.Proxy.DefaultResponseHeaderTimeoutSec,
 				"routes":                          out,
 			}), nil
 		},

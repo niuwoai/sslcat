@@ -285,12 +285,13 @@ func certUploadTool(d *Deps) *mcp.Tool {
 					p.Domain, leaf.Subject.CommonName, leaf.DNSNames)), nil
 			}
 			// 校验通过后再要求 SSL manager + config
-			if d.SSL == nil || d.Config == nil {
+			cfg := d.currentConfig()
+			if d.SSL == nil || cfg == nil {
 				return mcp.ErrorResult("ssl manager not available"), nil
 			}
 			// 3. 写盘
-			certDir := d.Config.SSL.CertDir
-			keyDir := d.Config.SSL.KeyDir
+			certDir := cfg.SSL.CertDir
+			keyDir := cfg.SSL.KeyDir
 			if err := os.MkdirAll(certDir, 0755); err != nil {
 				return mcp.ErrorResult("mkdir cert dir: " + err.Error()), nil
 			}
@@ -408,10 +409,8 @@ func certDeleteTool(d *Deps) *mcp.Tool {
 
 			// 站点引用警告
 			usedBySite := false
-			if d.Config != nil {
-				if findRuleIndex(d.Config.Proxy.Rules, p.Domain) >= 0 {
-					usedBySite = true
-				}
+			if cfg := d.currentConfig(); cfg != nil {
+				usedBySite = findRuleIndex(cfg.Proxy.Rules, p.Domain) >= 0
 			}
 
 			if !caller.Confirmed {
@@ -502,11 +501,12 @@ func certDNSProviderListTool(d *Deps) *mcp.Tool {
 }
 
 func dnsProvidersFromConfig(d *Deps) []map[string]any {
-	if d.Config == nil {
+	cfg := d.currentConfig()
+	if cfg == nil {
 		return nil
 	}
-	out := make([]map[string]any, 0, len(d.Config.SSL.DNSProviders))
-	for _, p := range d.Config.SSL.DNSProviders {
+	out := make([]map[string]any, 0, len(cfg.SSL.DNSProviders))
+	for _, p := range cfg.SSL.DNSProviders {
 		out = append(out, map[string]any{
 			"name":     p.Name,
 			"type":     p.Type,

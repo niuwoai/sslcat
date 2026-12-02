@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "unit": "sslcat",
+  "scope": "local-migration-preparation",
+  "last_allocated_build": 42,
+  "allocations": [
+    {
+      "release_id": "repository-organization-20261120",
+      "version": "2.4.42",
+      "input_sha": "f19101ceb7941198b34cb8380d74748238eb827c",
+      "input_dirty": true,
+      "status": "preparing",
+      "frozen_source_sha": null,
+      "artifact_digests": {},
+      "observed_legacy_high_water": 41,
+      "remote_authority_verified": false
+    }
+  ]
+}

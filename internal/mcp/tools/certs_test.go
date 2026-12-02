@@ -246,6 +246,21 @@ func TestDNSProviderListTool_NoSSL(t *testing.T) {
 	}
 }
 
+func TestDNSProvidersFromCurrentConfig(t *testing.T) {
+	initial := &config.Config{SSL: config.SSLConfig{DNSProviders: []config.DNSProvider{{Name: "initial"}}}}
+	updated := &config.Config{SSL: config.SSLConfig{DNSProviders: []config.DNSProvider{{Name: "updated"}}}}
+	current := initial
+	deps := &Deps{Config: initial, CurrentConfig: func() *config.Config { return current }}
+
+	if got := dnsProvidersFromConfig(deps); len(got) != 1 || got[0]["name"] != "initial" {
+		t.Fatalf("initial providers = %v", got)
+	}
+	current = updated
+	if got := dnsProvidersFromConfig(deps); len(got) != 1 || got[0]["name"] != "updated" {
+		t.Fatalf("providers after reload = %v", got)
+	}
+}
+
 // jsonString 把任意字符串包成 JSON string literal，避免手拼引号转义出错。
 func jsonString(s string) string {
 	b, _ := json.Marshal(s)

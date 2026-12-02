@@ -21,7 +21,6 @@ func (s *Server) generateSidebar(adminPrefix, activePage string) string {
 	navSecurity := s.translator.T("nav.security")
 	navSettings := s.translator.T("nav.settings")
 	navRunners := s.translator.T("nav.runners")
-	navGitDeployServer := s.translator.T("nav.git_deploy_server")
 	navNotifications := s.translator.T("nav.notifications")
 	navCluster := s.translator.T("nav.cluster")
 	logout := s.translator.T("menu.logout")
@@ -99,11 +98,6 @@ func (s *Server) generateSidebar(adminPrefix, activePage string) string {
                             <li class="nav-item">
                                 <a class="nav-link %s" href="%s/runners">
                                     <i class="bi bi-terminal"></i> %s
-                                </a>
-                            </li>
-                            <li class="nav-item">
-                                <a class="nav-link %s" href="%s/git-server">
-                                    <i class="bi bi-git"></i> %s
                                 </a>
                             </li>
                             <li class="nav-item">
@@ -200,14 +194,6 @@ func (s *Server) generateSidebar(adminPrefix, activePage string) string {
 		}(),
 		adminPrefix,
 		navRunners,
-		func() string {
-			if activePage == "git-server" {
-				return "active"
-			}
-			return ""
-		}(),
-		adminPrefix,
-		navGitDeployServer,
 		func() string {
 			if activePage == "notifications" {
 				return "active"
