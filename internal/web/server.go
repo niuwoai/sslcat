@@ -453,6 +453,15 @@ func NewServer(cfg *config.Config, proxyMgr *proxy.Manager, secMgr *security.Man
 	server.sessionManager = sessionManager
 	server.log.Infof("会话管理器已初始化，存储类型: %s，数据目录: %s", sessionStorage, dataDir)
 
+	// 初始化站点访问控制 WebAuthn 存储（按站点域名独立管理凭证）
+	siteWebAuthnStore, err := NewSiteWebAuthnStore(dataDir, server.log.WithField("component", "site_webauthn"))
+	if err != nil {
+		server.log.Warnf("站点访问控制 WebAuthn 初始化失败: %v", err)
+	} else {
+		server.proxyAuthManager.SetWebAuthnStore(siteWebAuthnStore)
+		server.log.Infof("站点访问控制 WebAuthn 存储已初始化")
+	}
+
 	// WebAuthn 必须使用实际对外访问的域名，而不是监听地址（如 0.0.0.0）。
 	rpID, rpOrigin, err := resolveWebAuthnRelyingParty(cfg.Server)
 	if err != nil {
@@ -776,6 +785,11 @@ func (s *Server) setupRoutes() {
 		s.mux.HandleFunc(cfg.AdminPrefix+"/api/webauthn/credentials", s.handleAPIWebAuthnListCredentials)
 		s.mux.HandleFunc(cfg.AdminPrefix+"/api/webauthn/credentials/delete", s.handleAPIWebAuthnDeleteCredential)
 	}
+
+	// 站点访问控制 WebAuthn 管理 API（代理 / 静态站点 / PHP 站点共用）
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/site-auth/webauthn/credentials", s.handleAPISiteAuthWebAuthnCredentials)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/site-auth/webauthn/enroll-token", s.handleAPISiteAuthWebAuthnEnrollToken)
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/site-auth/webauthn/credentials/delete", s.handleAPISiteAuthWebAuthnDeleteCredential)
 
 	// 用户管理 API
 	s.mux.HandleFunc(cfg.AdminPrefix+"/api/users", s.handleAPIUsers)

@@ -27,6 +27,13 @@ import { useConfig, buildPath, buildApiPath } from '../contexts/ConfigContext'
 import { useTranslation } from '../hooks/useLanguage'
 import HeaderEditor from '../components/HeaderEditor'
 import PathPrefixRulesConfig from '../components/PathPrefixRulesConfig'
+import SiteAccessControl, {
+  SiteAccessControlValue,
+  defaultSiteAccessControl,
+  parseSiteAccessControlFromApi,
+  buildSiteAccessControlPayload,
+  validateSiteAccessControl,
+} from '../components/SiteAccessControl'
 import { PathPrefixRule } from '../types/config'
 import { CORS_PRESET } from '../constants/cors'
 
@@ -49,6 +56,7 @@ interface StaticSiteForm {
   basic_auth_username: string
   basic_auth_password: string
   basic_auth_password_set: boolean
+  access_control: SiteAccessControlValue
 }
 
 const StaticSiteEdit: React.FC = () => {
@@ -79,6 +87,7 @@ const StaticSiteEdit: React.FC = () => {
     basic_auth_username: '',
     basic_auth_password: '',
     basic_auth_password_set: false,
+    access_control: defaultSiteAccessControl(),
   })
   
   const [loading, setLoading] = useState(false)
@@ -122,6 +131,7 @@ const StaticSiteEdit: React.FC = () => {
             basic_auth_username: site.basic_auth?.username ?? '',
             basic_auth_password: '',
             basic_auth_password_set: site.basic_auth?.password_set ?? false,
+            access_control: parseSiteAccessControlFromApi(site),
           })
         }
       } catch (error) {
@@ -192,6 +202,18 @@ const StaticSiteEdit: React.FC = () => {
       return
     }
 
+    const authErr = validateSiteAccessControl(formData.access_control)
+    if (authErr) {
+      toast({
+        title: '访问控制配置错误',
+        description: authErr,
+        status: 'error',
+        duration: 4000,
+        isClosable: true,
+      })
+      return
+    }
+
     setSaving(true)
     try {
       // 如果没有 domain 参数，说明是新增站点，使用 POST；否则使用 PUT 更新
@@ -222,6 +244,7 @@ const StaticSiteEdit: React.FC = () => {
             username: formData.basic_auth_username.trim(),
             password: formData.basic_auth_password || undefined,
           },
+          ...buildSiteAccessControlPayload(formData.access_control, formData.domain),
         }),
       })
 
@@ -509,6 +532,18 @@ const StaticSiteEdit: React.FC = () => {
                 </Box>
               </SimpleGrid>
             </VStack>
+          </CardBody>
+        </Card>
+
+        {/* 统一访问控制（与代理配置对齐：密码 / 仅密码 / 用户名+指纹 / 仅指纹） */}
+        <Card>
+          <CardBody>
+            <SiteAccessControl
+              domain={formData.domain}
+              value={formData.access_control}
+              onChange={(next) => handleInputChange('access_control', next)}
+              adminPrefix={adminPrefix}
+            />
           </CardBody>
         </Card>
 

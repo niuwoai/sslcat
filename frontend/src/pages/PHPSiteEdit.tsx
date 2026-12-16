@@ -29,6 +29,13 @@ import { useConfig, buildPath, buildApiPath } from '../contexts/ConfigContext'
 import { useTranslation } from '../hooks/useLanguage'
 import HeaderEditor from '../components/HeaderEditor'
 import PathPrefixRulesConfig from '../components/PathPrefixRulesConfig'
+import SiteAccessControl, {
+  SiteAccessControlValue,
+  defaultSiteAccessControl,
+  parseSiteAccessControlFromApi,
+  buildSiteAccessControlPayload,
+  validateSiteAccessControl,
+} from '../components/SiteAccessControl'
 import { PathPrefixRule } from '../types/config'
 import { CORS_PRESET } from '../constants/cors'
 
@@ -49,6 +56,7 @@ interface PHPSiteForm {
   error_log_path: string
   http2_enabled: boolean | null
   http3_enabled: boolean | null
+  access_control: SiteAccessControlValue
 }
 
 const PHP_ADMIN_DIRECTIVES = [
@@ -91,6 +99,7 @@ const PHPSiteEdit: React.FC = () => {
     error_log_path: '',
     http2_enabled: null,
     http3_enabled: null,
+    access_control: defaultSiteAccessControl(),
   })
   
   const [loading, setLoading] = useState(false)
@@ -136,6 +145,7 @@ const PHPSiteEdit: React.FC = () => {
             error_log_path: site.error_log_path || '',
             http2_enabled: site.http2_enabled ?? null,
             http3_enabled: site.http3_enabled ?? null,
+            access_control: parseSiteAccessControlFromApi(site),
           })
         }
       } catch (error) {
@@ -231,10 +241,23 @@ const PHPSiteEdit: React.FC = () => {
       return
     }
 
+    const authErr = validateSiteAccessControl(formData.access_control)
+    if (authErr) {
+      toast({
+        title: '访问控制配置错误',
+        description: authErr,
+        status: 'error',
+        duration: 4000,
+        isClosable: true,
+      })
+      return
+    }
+
     setSaving(true)
     try {
+      const isNewSite = !domain
       const response = await fetch(buildApiPath(adminPrefix, '/api/php-sites'), {
-        method: 'PUT',
+        method: isNewSite ? 'POST' : 'PUT',
         headers: {
           'Content-Type': 'application/json',
         },
@@ -256,6 +279,7 @@ const PHPSiteEdit: React.FC = () => {
           error_log_path: formData.error_log_path || undefined,
           http2_enabled: formData.http2_enabled,
           http3_enabled: formData.http3_enabled,
+          ...buildSiteAccessControlPayload(formData.access_control, formData.domain),
         }),
       })
 
@@ -643,6 +667,18 @@ const PHPSiteEdit: React.FC = () => {
 
               </Box>
             </VStack>
+          </CardBody>
+        </Card>
+
+        {/* 访问控制配置（与代理规则对齐） */}
+        <Card>
+          <CardBody>
+            <SiteAccessControl
+              domain={formData.domain}
+              value={formData.access_control}
+              onChange={(next) => handleInputChange('access_control', next)}
+              adminPrefix={adminPrefix}
+            />
           </CardBody>
         </Card>
 

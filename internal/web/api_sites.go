@@ -30,20 +30,27 @@ func (s *Server) handleAPIStaticSites(w http.ResponseWriter, r *http.Request) {
 		}
 
 		var req struct {
-			Domain           string                      `json:"domain"`
-			Root             string                      `json:"root"`
-			Index            string                      `json:"index"`
-			Enabled          bool                        `json:"enabled"`
-			Headers          map[string]string           `json:"headers"`
-			PathPrefixRules  []config.PathPrefixRule     `json:"path_prefix_rules"`
-			AccessLogEnabled *bool                       `json:"access_log_enabled,omitempty"`
-			AccessLogPath    string                      `json:"access_log_path,omitempty"`
-			ErrorLogEnabled  *bool                       `json:"error_log_enabled,omitempty"`
-			ErrorLogPath     string                      `json:"error_log_path,omitempty"`
-			HTTP2Enabled     *bool                       `json:"http2_enabled,omitempty"`
-			HTTP3Enabled     *bool                       `json:"http3_enabled,omitempty"`
-			TryFiles         bool                        `json:"try_files"`
-			BasicAuth        *staticSiteBasicAuthRequest `json:"basic_auth,omitempty"`
+			Domain              string                      `json:"domain"`
+			Root                string                      `json:"root"`
+			Index               string                      `json:"index"`
+			Enabled             bool                        `json:"enabled"`
+			Headers             map[string]string           `json:"headers"`
+			PathPrefixRules     []config.PathPrefixRule     `json:"path_prefix_rules"`
+			AccessLogEnabled    *bool                       `json:"access_log_enabled,omitempty"`
+			AccessLogPath       string                      `json:"access_log_path,omitempty"`
+			ErrorLogEnabled     *bool                       `json:"error_log_enabled,omitempty"`
+			ErrorLogPath        string                      `json:"error_log_path,omitempty"`
+			HTTP2Enabled        *bool                       `json:"http2_enabled,omitempty"`
+			HTTP3Enabled        *bool                       `json:"http3_enabled,omitempty"`
+			TryFiles            bool                        `json:"try_files"`
+			BasicAuth           *staticSiteBasicAuthRequest `json:"basic_auth,omitempty"`
+			AuthEnabled         bool                        `json:"auth_enabled"`
+			AuthUsers           []config.ProxyAuthUser      `json:"auth_users,omitempty"`
+			AuthSessionTimeout  int                         `json:"auth_session_timeout,omitempty"`
+			AuthCookieDomain    string                      `json:"auth_cookie_domain,omitempty"`
+			AuthRequireUsername *bool                       `json:"auth_require_username,omitempty"`
+			AuthPasswordEnabled *bool                       `json:"auth_password_enabled,omitempty"`
+			AuthWebAuthnEnabled bool                        `json:"auth_webauthn_enabled,omitempty"`
 		}
 
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -71,11 +78,29 @@ func (s *Server) handleAPIStaticSites(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		var existingBasicAuth *config.StaticSiteBasicAuth
+		wasAuthEnabled := false
 		if existingIndex >= 0 {
 			existingBasicAuth = cfg.StaticSites[existingIndex].BasicAuth
+			wasAuthEnabled = cfg.StaticSites[existingIndex].AuthEnabled
 		}
 		basicAuth, err := buildStaticSiteBasicAuth(req.BasicAuth, existingBasicAuth)
 		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+
+		siteAuth := &config.SiteAuthConfig{
+			Domain:              req.Domain,
+			AuthEnabled:         req.AuthEnabled,
+			AuthUsers:           req.AuthUsers,
+			AuthSessionTimeout:  req.AuthSessionTimeout,
+			AuthCookieDomain:    req.AuthCookieDomain,
+			AuthRequireUsername: req.AuthRequireUsername,
+			AuthPasswordEnabled: req.AuthPasswordEnabled,
+			AuthWebAuthnEnabled: req.AuthWebAuthnEnabled,
+		}
+		if err := siteAuth.NormalizeAndValidate(); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 			return
@@ -97,11 +122,15 @@ func (s *Server) handleAPIStaticSites(w http.ResponseWriter, r *http.Request) {
 			TryFiles:         req.TryFiles,
 			BasicAuth:        basicAuth,
 		}
+		newSite.ApplyAccessControl(siteAuth)
 
 		if existingIndex >= 0 {
 			cfg.StaticSites[existingIndex] = newSite
 		} else {
 			cfg.StaticSites = append(cfg.StaticSites, newSite)
+		}
+		if wasAuthEnabled && !siteAuth.AuthEnabled && s.proxyAuthManager != nil {
+			s.proxyAuthManager.ClearDomainSessions(req.Domain)
 		}
 
 		if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
@@ -134,20 +163,27 @@ func (s *Server) handleAPIStaticSites(w http.ResponseWriter, r *http.Request) {
 		}
 
 		var req struct {
-			Domain           string                      `json:"domain"`
-			Root             string                      `json:"root"`
-			Index            string                      `json:"index"`
-			Enabled          bool                        `json:"enabled"`
-			Headers          map[string]string           `json:"headers"`
-			PathPrefixRules  []config.PathPrefixRule     `json:"path_prefix_rules"`
-			AccessLogEnabled *bool                       `json:"access_log_enabled,omitempty"`
-			AccessLogPath    string                      `json:"access_log_path,omitempty"`
-			ErrorLogEnabled  *bool                       `json:"error_log_enabled,omitempty"`
-			ErrorLogPath     string                      `json:"error_log_path,omitempty"`
-			HTTP2Enabled     *bool                       `json:"http2_enabled,omitempty"`
-			HTTP3Enabled     *bool                       `json:"http3_enabled,omitempty"`
-			TryFiles         bool                        `json:"try_files"`
-			BasicAuth        *staticSiteBasicAuthRequest `json:"basic_auth,omitempty"`
+			Domain              string                      `json:"domain"`
+			Root                string                      `json:"root"`
+			Index               string                      `json:"index"`
+			Enabled             bool                        `json:"enabled"`
+			Headers             map[string]string           `json:"headers"`
+			PathPrefixRules     []config.PathPrefixRule     `json:"path_prefix_rules"`
+			AccessLogEnabled    *bool                       `json:"access_log_enabled,omitempty"`
+			AccessLogPath       string                      `json:"access_log_path,omitempty"`
+			ErrorLogEnabled     *bool                       `json:"error_log_enabled,omitempty"`
+			ErrorLogPath        string                      `json:"error_log_path,omitempty"`
+			HTTP2Enabled        *bool                       `json:"http2_enabled,omitempty"`
+			HTTP3Enabled        *bool                       `json:"http3_enabled,omitempty"`
+			TryFiles            bool                        `json:"try_files"`
+			BasicAuth           *staticSiteBasicAuthRequest `json:"basic_auth,omitempty"`
+			AuthEnabled         bool                        `json:"auth_enabled"`
+			AuthUsers           []config.ProxyAuthUser      `json:"auth_users,omitempty"`
+			AuthSessionTimeout  int                         `json:"auth_session_timeout,omitempty"`
+			AuthCookieDomain    string                      `json:"auth_cookie_domain,omitempty"`
+			AuthRequireUsername *bool                       `json:"auth_require_username,omitempty"`
+			AuthPasswordEnabled *bool                       `json:"auth_password_enabled,omitempty"`
+			AuthWebAuthnEnabled bool                        `json:"auth_webauthn_enabled,omitempty"`
 		}
 
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -180,6 +216,7 @@ func (s *Server) handleAPIStaticSites(w http.ResponseWriter, r *http.Request) {
 			json.NewEncoder(w).Encode(map[string]string{"error": "site not found"})
 			return
 		}
+		wasAuthEnabled := cfg.StaticSites[existingIndex].AuthEnabled
 		basicAuth, err := buildStaticSiteBasicAuth(req.BasicAuth, cfg.StaticSites[existingIndex].BasicAuth)
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -187,8 +224,24 @@ func (s *Server) handleAPIStaticSites(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		siteAuth := &config.SiteAuthConfig{
+			Domain:              req.Domain,
+			AuthEnabled:         req.AuthEnabled,
+			AuthUsers:           req.AuthUsers,
+			AuthSessionTimeout:  req.AuthSessionTimeout,
+			AuthCookieDomain:    req.AuthCookieDomain,
+			AuthRequireUsername: req.AuthRequireUsername,
+			AuthPasswordEnabled: req.AuthPasswordEnabled,
+			AuthWebAuthnEnabled: req.AuthWebAuthnEnabled,
+		}
+		if err := siteAuth.NormalizeAndValidate(); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+
 		// 更新站点
-		cfg.StaticSites[existingIndex] = config.StaticSite{
+		updatedSite := config.StaticSite{
 			Domain:           req.Domain,
 			Root:             req.Root,
 			Index:            req.Index,
@@ -203,6 +256,12 @@ func (s *Server) handleAPIStaticSites(w http.ResponseWriter, r *http.Request) {
 			HTTP3Enabled:     req.HTTP3Enabled,
 			TryFiles:         req.TryFiles,
 			BasicAuth:        basicAuth,
+		}
+		updatedSite.ApplyAccessControl(siteAuth)
+		cfg.StaticSites[existingIndex] = updatedSite
+
+		if wasAuthEnabled && !siteAuth.AuthEnabled && s.proxyAuthManager != nil {
+			s.proxyAuthManager.ClearDomainSessions(req.Domain)
 		}
 
 		if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
@@ -245,19 +304,28 @@ func (s *Server) handleAPIPHPSites(w http.ResponseWriter, r *http.Request) {
 		}
 
 		var req struct {
-			Domain           string                  `json:"domain"`
-			Root             string                  `json:"root"`
-			Index            string                  `json:"index"`
-			Enabled          bool                    `json:"enabled"`
-			FCGIAddr         string                  `json:"fcgi_addr"`
-			Vars             map[string]string       `json:"vars"`
-			PHPAdminIni      map[string]string       `json:"php_admin_ini"`
-			Headers          map[string]string       `json:"headers"`
-			PathPrefixRules  []config.PathPrefixRule `json:"path_prefix_rules"`
-			AccessLogEnabled *bool                   `json:"access_log_enabled,omitempty"`
-			AccessLogPath    string                  `json:"access_log_path,omitempty"`
-			HTTP2Enabled     *bool                   `json:"http2_enabled,omitempty"`
-			HTTP3Enabled     *bool                   `json:"http3_enabled,omitempty"`
+			Domain              string                  `json:"domain"`
+			Root                string                  `json:"root"`
+			Index               string                  `json:"index"`
+			Enabled             bool                    `json:"enabled"`
+			FCGIAddr            string                  `json:"fcgi_addr"`
+			Vars                map[string]string       `json:"vars"`
+			PHPAdminIni         map[string]string       `json:"php_admin_ini"`
+			Headers             map[string]string       `json:"headers"`
+			PathPrefixRules     []config.PathPrefixRule `json:"path_prefix_rules"`
+			AccessLogEnabled    *bool                   `json:"access_log_enabled,omitempty"`
+			AccessLogPath       string                  `json:"access_log_path,omitempty"`
+			ErrorLogEnabled     *bool                   `json:"error_log_enabled,omitempty"`
+			ErrorLogPath        string                  `json:"error_log_path,omitempty"`
+			HTTP2Enabled        *bool                   `json:"http2_enabled,omitempty"`
+			HTTP3Enabled        *bool                   `json:"http3_enabled,omitempty"`
+			AuthEnabled         bool                    `json:"auth_enabled"`
+			AuthUsers           []config.ProxyAuthUser  `json:"auth_users,omitempty"`
+			AuthSessionTimeout  int                     `json:"auth_session_timeout,omitempty"`
+			AuthCookieDomain    string                  `json:"auth_cookie_domain,omitempty"`
+			AuthRequireUsername *bool                   `json:"auth_require_username,omitempty"`
+			AuthPasswordEnabled *bool                   `json:"auth_password_enabled,omitempty"`
+			AuthWebAuthnEnabled bool                    `json:"auth_webauthn_enabled,omitempty"`
 		}
 
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -273,6 +341,22 @@ func (s *Server) handleAPIPHPSites(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if _, err := buildPHPAdminValue(req.PHPAdminIni); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+
+		siteAuth := &config.SiteAuthConfig{
+			Domain:              req.Domain,
+			AuthEnabled:         req.AuthEnabled,
+			AuthUsers:           req.AuthUsers,
+			AuthSessionTimeout:  req.AuthSessionTimeout,
+			AuthCookieDomain:    req.AuthCookieDomain,
+			AuthRequireUsername: req.AuthRequireUsername,
+			AuthPasswordEnabled: req.AuthPasswordEnabled,
+			AuthWebAuthnEnabled: req.AuthWebAuthnEnabled,
+		}
+		if err := siteAuth.NormalizeAndValidate(); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 			return
@@ -296,6 +380,7 @@ func (s *Server) handleAPIPHPSites(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 		}
+		wasAuthEnabled := existingIndex >= 0 && cfg.PHPSites[existingIndex].AuthEnabled
 
 		newSite := config.PHPSite{
 			Domain:           req.Domain,
@@ -309,14 +394,20 @@ func (s *Server) handleAPIPHPSites(w http.ResponseWriter, r *http.Request) {
 			PathPrefixRules:  req.PathPrefixRules,
 			AccessLogEnabled: req.AccessLogEnabled,
 			AccessLogPath:    req.AccessLogPath,
+			ErrorLogEnabled:  req.ErrorLogEnabled,
+			ErrorLogPath:     req.ErrorLogPath,
 			HTTP2Enabled:     req.HTTP2Enabled,
 			HTTP3Enabled:     req.HTTP3Enabled,
 		}
+		newSite.ApplyAccessControl(siteAuth)
 
 		if existingIndex >= 0 {
 			cfg.PHPSites[existingIndex] = newSite
 		} else {
 			cfg.PHPSites = append(cfg.PHPSites, newSite)
+		}
+		if wasAuthEnabled && !siteAuth.AuthEnabled && s.proxyAuthManager != nil {
+			s.proxyAuthManager.ClearDomainSessions(req.Domain)
 		}
 
 		if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
@@ -349,19 +440,28 @@ func (s *Server) handleAPIPHPSites(w http.ResponseWriter, r *http.Request) {
 		}
 
 		var req struct {
-			Domain           string                  `json:"domain"`
-			Root             string                  `json:"root"`
-			Index            string                  `json:"index"`
-			Enabled          bool                    `json:"enabled"`
-			FCGIAddr         string                  `json:"fcgi_addr"`
-			Vars             map[string]string       `json:"vars"`
-			PHPAdminIni      map[string]string       `json:"php_admin_ini"`
-			Headers          map[string]string       `json:"headers"`
-			PathPrefixRules  []config.PathPrefixRule `json:"path_prefix_rules"`
-			AccessLogEnabled *bool                   `json:"access_log_enabled,omitempty"`
-			AccessLogPath    string                  `json:"access_log_path,omitempty"`
-			HTTP2Enabled     *bool                   `json:"http2_enabled,omitempty"`
-			HTTP3Enabled     *bool                   `json:"http3_enabled,omitempty"`
+			Domain              string                  `json:"domain"`
+			Root                string                  `json:"root"`
+			Index               string                  `json:"index"`
+			Enabled             bool                    `json:"enabled"`
+			FCGIAddr            string                  `json:"fcgi_addr"`
+			Vars                map[string]string       `json:"vars"`
+			PHPAdminIni         map[string]string       `json:"php_admin_ini"`
+			Headers             map[string]string       `json:"headers"`
+			PathPrefixRules     []config.PathPrefixRule `json:"path_prefix_rules"`
+			AccessLogEnabled    *bool                   `json:"access_log_enabled,omitempty"`
+			AccessLogPath       string                  `json:"access_log_path,omitempty"`
+			ErrorLogEnabled     *bool                   `json:"error_log_enabled,omitempty"`
+			ErrorLogPath        string                  `json:"error_log_path,omitempty"`
+			HTTP2Enabled        *bool                   `json:"http2_enabled,omitempty"`
+			HTTP3Enabled        *bool                   `json:"http3_enabled,omitempty"`
+			AuthEnabled         bool                    `json:"auth_enabled"`
+			AuthUsers           []config.ProxyAuthUser  `json:"auth_users,omitempty"`
+			AuthSessionTimeout  int                     `json:"auth_session_timeout,omitempty"`
+			AuthCookieDomain    string                  `json:"auth_cookie_domain,omitempty"`
+			AuthRequireUsername *bool                   `json:"auth_require_username,omitempty"`
+			AuthPasswordEnabled *bool                   `json:"auth_password_enabled,omitempty"`
+			AuthWebAuthnEnabled bool                    `json:"auth_webauthn_enabled,omitempty"`
 		}
 
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -392,6 +492,22 @@ func (s *Server) handleAPIPHPSites(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		siteAuth := &config.SiteAuthConfig{
+			Domain:              req.Domain,
+			AuthEnabled:         req.AuthEnabled,
+			AuthUsers:           req.AuthUsers,
+			AuthSessionTimeout:  req.AuthSessionTimeout,
+			AuthCookieDomain:    req.AuthCookieDomain,
+			AuthRequireUsername: req.AuthRequireUsername,
+			AuthPasswordEnabled: req.AuthPasswordEnabled,
+			AuthWebAuthnEnabled: req.AuthWebAuthnEnabled,
+		}
+		if err := siteAuth.NormalizeAndValidate(); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+
 		// 查找现有站点
 		existingIndex := -1
 		for i, site := range cfg.PHPSites {
@@ -406,9 +522,10 @@ func (s *Server) handleAPIPHPSites(w http.ResponseWriter, r *http.Request) {
 			json.NewEncoder(w).Encode(map[string]string{"error": "site not found"})
 			return
 		}
+		wasAuthEnabled := cfg.PHPSites[existingIndex].AuthEnabled
 
 		// 更新站点
-		cfg.PHPSites[existingIndex] = config.PHPSite{
+		updatedSite := config.PHPSite{
 			Domain:           req.Domain,
 			Root:             req.Root,
 			Index:            req.Index,
@@ -420,8 +537,16 @@ func (s *Server) handleAPIPHPSites(w http.ResponseWriter, r *http.Request) {
 			PathPrefixRules:  req.PathPrefixRules,
 			AccessLogEnabled: req.AccessLogEnabled,
 			AccessLogPath:    req.AccessLogPath,
+			ErrorLogEnabled:  req.ErrorLogEnabled,
+			ErrorLogPath:     req.ErrorLogPath,
 			HTTP2Enabled:     req.HTTP2Enabled,
 			HTTP3Enabled:     req.HTTP3Enabled,
+		}
+		updatedSite.ApplyAccessControl(siteAuth)
+		cfg.PHPSites[existingIndex] = updatedSite
+
+		if wasAuthEnabled && !siteAuth.AuthEnabled && s.proxyAuthManager != nil {
+			s.proxyAuthManager.ClearDomainSessions(req.Domain)
 		}
 
 		if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
@@ -479,6 +604,10 @@ func (s *Server) handleAPIStaticSitesDelete(w http.ResponseWriter, r *http.Reque
 	deletedSite := cfg.StaticSites[targetIndex]
 	cfg.StaticSites = append(cfg.StaticSites[:targetIndex], cfg.StaticSites[targetIndex+1:]...)
 
+	if deletedSite.AuthEnabled && s.proxyAuthManager != nil {
+		s.proxyAuthManager.ClearDomainSessions(deletedSite.Domain)
+	}
+
 	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]string{"error": "failed to save config"})
@@ -528,6 +657,10 @@ func (s *Server) handleAPIPHPSitesDelete(w http.ResponseWriter, r *http.Request)
 
 	deletedSite := cfg.PHPSites[targetIndex]
 	cfg.PHPSites = append(cfg.PHPSites[:targetIndex], cfg.PHPSites[targetIndex+1:]...)
+
+	if deletedSite.AuthEnabled && s.proxyAuthManager != nil {
+		s.proxyAuthManager.ClearDomainSessions(deletedSite.Domain)
+	}
 
 	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)

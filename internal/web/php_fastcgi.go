@@ -81,6 +81,11 @@ func (s *Server) servePHP(w http.ResponseWriter, r *http.Request) bool {
 		}
 		s.log.Debugf("Request path %s matches prefix for PHP site %s", r.URL.Path, host)
 
+		// 统一访问控制（用户名+密码、仅密码、用户名+指纹、仅指纹）
+		if site.AuthEnabled && !s.enforceSiteAuth(w, r, site.AccessControlConfig()) {
+			return true
+		}
+
 		// 检测远程环境并应用相应限制
 		remoteDetector := NewPHPRemoteDetector(s.configSnapshot())
 		envInfo, err := remoteDetector.DetectRemoteEnvironment(&site)
