@@ -29,6 +29,12 @@ import { CORS_PRESET } from '../constants/cors'
 import BackendConfig from '../components/BackendConfig'
 import WebSocketConfig from '../components/WebSocketConfig'
 import PathPrefixRulesConfig from '../components/PathPrefixRulesConfig'
+import SiteAccessControl, {
+  SiteAccessControlValue,
+  defaultSiteAccessControl,
+  buildSiteAccessControlPayload,
+  validateSiteAccessControl,
+} from '../components/SiteAccessControl'
 import { detectProxyLoopInBackends } from '../utils/proxyLoopDetection'
 
 interface ProxyAuthUser {
@@ -137,10 +143,7 @@ interface ProxyRuleForm {
   // HTTP Host头部优化
   optimize_host_header: boolean
   // 访问控制字段
-  auth_enabled: boolean
-  auth_users: ProxyAuthUser[]
-  auth_session_timeout: number
-  auth_cookie_domain: string
+  access_control: SiteAccessControlValue
   // 代理超时配置
   connect_timeout_sec: number
   keep_alive_timeout_sec: number
@@ -256,12 +259,9 @@ const ProxyAdd: React.FC = () => {
     enable_tracing: false,
     enable_metrics: false,
     // 访问控制字段
-    auth_enabled: false,
+    access_control: defaultSiteAccessControl(),
     // WAF 配置 (null 表示使用全局配置)
     waf_enabled: null,
-    auth_users: [{ username: '', password: '' }],
-    auth_session_timeout: 3600,
-    auth_cookie_domain: '',
     // 代理超时配置
     connect_timeout_sec: 30,
     keep_alive_timeout_sec: 30,
@@ -300,32 +300,7 @@ const ProxyAdd: React.FC = () => {
     }))
   }
 
-  const handleAuthUserChange = (index: number, field: keyof ProxyAuthUser, value: string) => {
-    setFormData(prev => ({
-      ...prev,
-      auth_users: prev.auth_users.map((user, i) => 
-        i === index ? { ...user, [field]: value } : user
-      )
-    }))
-  }
-
-  const addAuthUser = () => {
-    setFormData(prev => ({
-      ...prev,
-      auth_users: [...prev.auth_users, { username: '', password: '' }]
-    }))
-  }
-
-  const removeAuthUser = (index: number) => {
-    if (formData.auth_users.length > 1) {
-      setFormData(prev => ({
-        ...prev,
-        auth_users: prev.auth_users.filter((_, i) => i !== index)
-      }))
-    }
-  }
-
-  // 后端服务器管理函数
+      // 后端服务器管理函数
   const handleBackendChange = (index: number, field: string, value: any) => {
     setFormData(prev => ({
       ...prev,
@@ -402,6 +377,19 @@ const ProxyAdd: React.FC = () => {
     setLoading(true)
 
     try {
+      const authErr = validateSiteAccessControl(formData.access_control)
+      if (authErr) {
+        toast({
+          title: '访问控制配置错误',
+          description: authErr,
+          status: 'error',
+          duration: 4000,
+          isClosable: true,
+        })
+        setLoading(false)
+        return
+      }
+
       const response = await fetch(buildApiPath(adminPrefix, '/proxy/rule'), {
         method: 'POST',
         headers: {
@@ -424,10 +412,7 @@ const ProxyAdd: React.FC = () => {
           // HTTP Host头部优化
           optimize_host_header: formData.optimize_host_header,
           // 访问控制字段
-          auth_enabled: formData.auth_enabled,
-          auth_users: formData.auth_users.filter(user => user.username.trim() && user.password.trim()),
-          auth_session_timeout: formData.auth_session_timeout,
-          auth_cookie_domain: formData.auth_cookie_domain || formData.domain,
+          ...buildSiteAccessControlPayload(formData.access_control, formData.domain),
           upstream_request_headers: formData.upstream_request_headers,
           response_headers: formData.response_headers,
           access_log_enabled: formData.access_log_enabled,
@@ -847,105 +832,13 @@ const ProxyAdd: React.FC = () => {
               <Divider />
 
               {/* 访问控制设置 */}
-              <Box>
-                <Heading size="md" mb={4} color="gray.700">
-                  <Icon as={FiShield} mr={2} />
-                  访问控制设置
-                </Heading>
-                
-                <VStack spacing={4}>
-                  <FormControl>
-                    <HStack justify="space-between">
-                      <Box>
-                        <FormLabel mb={1}>启用访问控制</FormLabel>
-                        <Text fontSize="sm" color="gray.500">
-                          为代理域名设置用户名和密码认证
-                        </Text>
-                      </Box>
-                      <Switch
-                        isChecked={formData.auth_enabled}
-                        onChange={(e) => handleInputChange('auth_enabled', e.target.checked)}
-                        size="lg"
-                      />
-                    </HStack>
-                  </FormControl>
-
-                  {formData.auth_enabled && (
-                    <>
-                      <FormControl>
-                        <FormLabel>认证用户</FormLabel>
-                        <VStack spacing={3} align="stretch">
-                          {formData.auth_users.map((user, index) => (
-                            <HStack key={index} spacing={3}>
-                              <Input
-                                placeholder={t.proxy.username}
-                                value={user.username}
-                                onChange={(e) => handleAuthUserChange(index, 'username', e.target.value)}
-                                size="md"
-                              />
-                              <Input
-                                type="password"
-                                placeholder={t.proxy.password}
-                                value={user.password}
-                                onChange={(e) => handleAuthUserChange(index, 'password', e.target.value)}
-                                size="md"
-                              />
-                              {formData.auth_users.length > 1 && (
-                                <Button
-                                  size="sm"
-                                  colorScheme="red"
-                                  variant="outline"
-                                  onClick={() => removeAuthUser(index)}
-                                >
-                                  删除
-                                </Button>
-                              )}
-                            </HStack>
-                          ))}
-                          <Button
-                            leftIcon={<Icon as={FiPlus} />}
-                            variant="outline"
-                            onClick={addAuthUser}
-                            size="sm"
-                          >
-                            添加用户
-                          </Button>
-                        </VStack>
-                        <Text fontSize="sm" color="gray.500" mt={1}>
-                          访问代理域名时需要输入用户名和密码
-                        </Text>
-                      </FormControl>
-
-                      <FormControl>
-                        <FormLabel>会话超时时间（秒）</FormLabel>
-                        <Input
-                          type="number"
-                          value={formData.auth_session_timeout}
-                          onChange={(e) => handleInputChange('auth_session_timeout', parseInt(e.target.value) || 3600)}
-                          placeholder="3600"
-                          size="lg"
-                        />
-                        <Text fontSize="sm" color="gray.500" mt={1}>
-                          用户登录后的有效时间，默认1小时
-                        </Text>
-                      </FormControl>
-
-                      <FormControl>
-                        <FormLabel>Cookie域名（可选）</FormLabel>
-                        <Input
-                          value={formData.auth_cookie_domain}
-                          onChange={(e) => handleInputChange('auth_cookie_domain', e.target.value)}
-                          placeholder={formData.domain || "example.com"}
-                          size="lg"
-                        />
-                        <Text fontSize="sm" color="gray.500" mt={1}>
-                          认证Cookie的作用域，默认为代理域名
-                        </Text>
-                      </FormControl>
-                    </>
-                  )}
-                </VStack>
-              </Box>
+              <SiteAccessControl
+                domain={formData.domain}
+                value={formData.access_control}
+                onChange={(next) => handleInputChange('access_control', next)}
+                adminPrefix={adminPrefix}
+                title="访问控制设置"
+              />
 
               {/* 代理超时配置 */}
               <Box>

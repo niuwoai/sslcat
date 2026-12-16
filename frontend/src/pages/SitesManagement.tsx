@@ -47,6 +47,8 @@ interface StaticSite {
   index: string
   indexFile?: string  // 兼容旧字段名
   enabled: boolean
+  auth_enabled?: boolean
+  auth_webauthn_enabled?: boolean
   path_prefix_rules?: PathPrefixRule[]
 }
 
@@ -58,6 +60,8 @@ interface PHPSite {
   index: string
   indexFile?: string  // 兼容旧字段名
   enabled: boolean
+  auth_enabled?: boolean
+  auth_webauthn_enabled?: boolean
   fcgi_addr: string
   fcgiAddr?: string  // 兼容旧字段名
   vars: Record<string, string>
@@ -270,9 +274,16 @@ const SitesManagement: React.FC = () => {
                               </Text>
                             </Td>
                             <Td>
-                              <Badge colorScheme={site.enabled ? 'green' : 'gray'}>
-                                {site.enabled ? t.common.enable : t.common.disable}
-                              </Badge>
+                              <HStack spacing={2}>
+                                <Badge colorScheme={site.enabled ? 'green' : 'gray'}>
+                                  {site.enabled ? t.common.enable : t.common.disable}
+                                </Badge>
+                                {site.auth_enabled && (
+                                  <Badge colorScheme="purple">
+                                    {site.auth_webauthn_enabled ? '访问控制·指纹' : '访问控制'}
+                                  </Badge>
+                                )}
+                              </HStack>
                             </Td>
                             <Td>{site.indexFile || site.index}</Td>
                             <Td>
@@ -375,9 +386,16 @@ const SitesManagement: React.FC = () => {
                               </Text>
                             </Td>
                             <Td>
-                              <Badge colorScheme={site.enabled ? 'green' : 'gray'}>
-                                {site.enabled ? t.common.enable : t.common.disable}
-                              </Badge>
+                              <HStack spacing={2}>
+                                <Badge colorScheme={site.enabled ? 'green' : 'gray'}>
+                                  {site.enabled ? t.common.enable : t.common.disable}
+                                </Badge>
+                                {site.auth_enabled && (
+                                  <Badge colorScheme="purple">
+                                    {site.auth_webauthn_enabled ? '访问控制·指纹' : '访问控制'}
+                                  </Badge>
+                                )}
+                              </HStack>
                             </Td>
                             <Td>{site.memoryLimit || t.sites.defaultMemoryLimit}</Td>
                             <Td>{site.maxExecutionTime ? `${site.maxExecutionTime}s` : t.sites.defaultExecutionTime}</Td>

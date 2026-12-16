@@ -31,6 +31,13 @@ import BackendConfig from '../components/BackendConfig'
 import WebSocketConfig from '../components/WebSocketConfig'
 import PathPrefixRulesConfig from '../components/PathPrefixRulesConfig'
 import BotDetectionConfig from '../components/BotDetectionConfig'
+import SiteAccessControl, {
+  SiteAccessControlValue,
+  defaultSiteAccessControl,
+  parseSiteAccessControlFromApi,
+  buildSiteAccessControlPayload,
+  validateSiteAccessControl,
+} from '../components/SiteAccessControl'
 import { detectProxyLoopInBackends } from '../utils/proxyLoopDetection'
 
 interface ProxyAuthUser {
@@ -139,10 +146,7 @@ interface ProxyRuleForm {
   // HTTP Host头部优化
   optimize_host_header: boolean
   // 访问控制字段
-  auth_enabled: boolean
-  auth_users: ProxyAuthUser[]
-  auth_session_timeout: number
-  auth_cookie_domain: string
+  access_control: SiteAccessControlValue
   // 代理超时配置
   connect_timeout_sec: number
   keep_alive_timeout_sec: number
@@ -261,10 +265,7 @@ const ProxyEdit: React.FC = () => {
     // HTTP Host头部优化
     optimize_host_header: false,
     // 访问控制字段
-    auth_enabled: false,
-    auth_users: [{ username: '', password: '' }],
-    auth_session_timeout: 3600,
-    auth_cookie_domain: '',
+    access_control: defaultSiteAccessControl(),
     // 代理超时配置
     connect_timeout_sec: 30,
     keep_alive_timeout_sec: 30,
@@ -413,10 +414,7 @@ const ProxyEdit: React.FC = () => {
             // HTTP Host头部优化
             optimize_host_header: rule.optimize_host_header ?? false,
             // 访问控制字段
-            auth_enabled: rule.auth_enabled ?? false,
-            auth_users: rule.auth_users || [{ username: '', password: '' }],
-            auth_session_timeout: rule.auth_session_timeout || 3600,
-            auth_cookie_domain: rule.auth_cookie_domain || '',
+            access_control: parseSiteAccessControlFromApi(rule),
             // 代理超时配置
             connect_timeout_sec: rule.connect_timeout_sec || 30,
             keep_alive_timeout_sec: rule.keep_alive_timeout_sec || 30,
@@ -471,31 +469,6 @@ const ProxyEdit: React.FC = () => {
       ...prev,
       [field]: value
     }))
-  }
-
-  const handleAuthUserChange = (index: number, field: keyof ProxyAuthUser, value: string) => {
-    setFormData(prev => ({
-      ...prev,
-      auth_users: prev.auth_users.map((user, i) => 
-        i === index ? { ...user, [field]: value } : user
-      )
-    }))
-  }
-
-  const addAuthUser = () => {
-    setFormData(prev => ({
-      ...prev,
-      auth_users: [...prev.auth_users, { username: '', password: '' }]
-    }))
-  }
-
-  const removeAuthUser = (index: number) => {
-    if (formData.auth_users.length > 1) {
-      setFormData(prev => ({
-        ...prev,
-        auth_users: prev.auth_users.filter((_, i) => i !== index)
-      }))
-    }
   }
 
   // 后端服务器管理函数
@@ -582,6 +555,18 @@ const ProxyEdit: React.FC = () => {
       return
     }
     
+    const authErr = validateSiteAccessControl(formData.access_control)
+    if (authErr) {
+      toast({
+        title: '访问控制配置错误',
+        description: authErr,
+        status: 'error',
+        duration: 4000,
+        isClosable: true,
+      })
+      return
+    }
+
     setLoading(true)
 
     try {
@@ -607,10 +592,7 @@ const ProxyEdit: React.FC = () => {
           // HTTP Host头部优化
           optimize_host_header: formData.optimize_host_header,
           // 访问控制字段
-          auth_enabled: formData.auth_enabled,
-          auth_users: formData.auth_users.filter(user => user.username.trim() && user.password.trim()),
-          auth_session_timeout: formData.auth_session_timeout,
-          auth_cookie_domain: formData.auth_cookie_domain || formData.domain,
+          ...buildSiteAccessControlPayload(formData.access_control, formData.domain),
           upstream_request_headers: formData.upstream_request_headers,
           response_headers: formData.response_headers,
           access_log_enabled: formData.access_log_enabled,
@@ -623,7 +605,14 @@ const ProxyEdit: React.FC = () => {
       })
 
       if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`)
+        let errMsg = `HTTP error! status: ${response.status}`
+        try {
+          const errData = await response.json()
+          if (errData?.error) errMsg = errData.error
+        } catch {
+          // ignore
+        }
+        throw new Error(errMsg)
       }
 
       const data = await response.json()
@@ -1090,85 +1079,12 @@ const ProxyEdit: React.FC = () => {
                 <Divider />
 
                 {/* 访问控制 */}
-                <Box>
-                  <Heading size="md" mb={4}>访问控制</Heading>
-                  <VStack spacing={4} align="stretch">
-                    <HStack justify="space-between">
-                      <FormLabel mb={0}>启用访问控制</FormLabel>
-                      <Switch
-                        isChecked={formData.auth_enabled}
-                        onChange={(e) => handleInputChange('auth_enabled', e.target.checked)}
-                      />
-                    </HStack>
-
-                    {formData.auth_enabled && (
-                      <VStack spacing={4} align="stretch">
-                        <Alert status="info">
-                          <AlertIcon />
-                          配置访问控制用户
-                        </Alert>
-
-                        {formData.auth_users.map((user, index) => (
-                          <HStack key={index} spacing={4}>
-                            <FormControl>
-                              <FormLabel>用户名</FormLabel>
-                              <Input
-                                value={user.username}
-                                onChange={(e) => handleAuthUserChange(index, 'username', e.target.value)}
-                                placeholder={t.proxy.username}
-                              />
-                            </FormControl>
-                            <FormControl>
-                              <FormLabel>密码</FormLabel>
-                              <Input
-                                type="password"
-                                value={user.password}
-                                onChange={(e) => handleAuthUserChange(index, 'password', e.target.value)}
-                                placeholder={t.proxy.password}
-                              />
-                            </FormControl>
-                            <Button
-                              colorScheme="red"
-                              variant="outline"
-                              onClick={() => removeAuthUser(index)}
-                              isDisabled={formData.auth_users.length <= 1}
-                            >
-                              删除
-                            </Button>
-                          </HStack>
-                        ))}
-
-                        <Button
-                          leftIcon={<Icon as={FiPlus} />}
-                          variant="outline"
-                          onClick={addAuthUser}
-                        >
-                          添加用户
-                        </Button>
-
-                        <HStack spacing={4}>
-                          <FormControl>
-                            <FormLabel>会话超时 (秒)</FormLabel>
-                            <Input
-                              type="number"
-                              value={formData.auth_session_timeout}
-                              onChange={(e) => handleInputChange('auth_session_timeout', parseInt(e.target.value))}
-                              min="60"
-                            />
-                          </FormControl>
-                          <FormControl>
-                            <FormLabel>Cookie域名</FormLabel>
-                            <Input
-                              value={formData.auth_cookie_domain}
-                              onChange={(e) => handleInputChange('auth_cookie_domain', e.target.value)}
-                              placeholder=".example.com"
-                            />
-                          </FormControl>
-                        </HStack>
-                      </VStack>
-                    )}
-                  </VStack>
-                </Box>
+                <SiteAccessControl
+                  domain={formData.domain}
+                  value={formData.access_control}
+                  onChange={(next) => handleInputChange('access_control', next)}
+                  adminPrefix={adminPrefix}
+                />
 
                 <Divider />
 

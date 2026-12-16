@@ -25,22 +25,29 @@ type staticSiteBasicAuthResponse struct {
 }
 
 type staticSiteAPIResponse struct {
-	Domain           string                       `json:"domain"`
-	Root             string                       `json:"root"`
-	Index            string                       `json:"index"`
-	Enabled          bool                         `json:"enabled"`
-	BasicAuth        *staticSiteBasicAuthResponse `json:"basic_auth,omitempty"`
-	PathPrefixes     []string                     `json:"path_prefixes,omitempty"`
-	PathExact        bool                         `json:"path_exact"`
-	PathPrefixRules  []config.PathPrefixRule      `json:"path_prefix_rules,omitempty"`
-	ResponseHeaders  map[string]string            `json:"response_headers,omitempty"`
-	AccessLogEnabled *bool                        `json:"access_log_enabled,omitempty"`
-	AccessLogPath    string                       `json:"access_log_path,omitempty"`
-	ErrorLogEnabled  *bool                        `json:"error_log_enabled,omitempty"`
-	ErrorLogPath     string                       `json:"error_log_path,omitempty"`
-	HTTP2Enabled     *bool                        `json:"http2_enabled,omitempty"`
-	HTTP3Enabled     *bool                        `json:"http3_enabled,omitempty"`
-	TryFiles         bool                         `json:"try_files"`
+	Domain              string                       `json:"domain"`
+	Root                string                       `json:"root"`
+	Index               string                       `json:"index"`
+	Enabled             bool                         `json:"enabled"`
+	BasicAuth           *staticSiteBasicAuthResponse `json:"basic_auth,omitempty"`
+	AuthEnabled         bool                         `json:"auth_enabled"`
+	AuthUsers           []config.ProxyAuthUser       `json:"auth_users,omitempty"`
+	AuthSessionTimeout  int                          `json:"auth_session_timeout,omitempty"`
+	AuthCookieDomain    string                       `json:"auth_cookie_domain,omitempty"`
+	AuthRequireUsername *bool                        `json:"auth_require_username,omitempty"`
+	AuthPasswordEnabled *bool                        `json:"auth_password_enabled,omitempty"`
+	AuthWebAuthnEnabled bool                         `json:"auth_webauthn_enabled,omitempty"`
+	PathPrefixes        []string                     `json:"path_prefixes,omitempty"`
+	PathExact           bool                         `json:"path_exact"`
+	PathPrefixRules     []config.PathPrefixRule      `json:"path_prefix_rules,omitempty"`
+	ResponseHeaders     map[string]string            `json:"response_headers,omitempty"`
+	AccessLogEnabled    *bool                        `json:"access_log_enabled,omitempty"`
+	AccessLogPath       string                       `json:"access_log_path,omitempty"`
+	ErrorLogEnabled     *bool                        `json:"error_log_enabled,omitempty"`
+	ErrorLogPath        string                       `json:"error_log_path,omitempty"`
+	HTTP2Enabled        *bool                        `json:"http2_enabled,omitempty"`
+	HTTP3Enabled        *bool                        `json:"http3_enabled,omitempty"`
+	TryFiles            bool                         `json:"try_files"`
 }
 
 func authorizeStaticSiteBasicAuth(w http.ResponseWriter, r *http.Request, auth *config.StaticSiteBasicAuth) bool {
@@ -105,21 +112,28 @@ func buildStaticSiteBasicAuth(request *staticSiteBasicAuthRequest, existing *con
 
 func newStaticSiteAPIResponse(site config.StaticSite) staticSiteAPIResponse {
 	response := staticSiteAPIResponse{
-		Domain:           site.Domain,
-		Root:             site.Root,
-		Index:            site.Index,
-		Enabled:          site.Enabled,
-		PathPrefixes:     site.PathPrefixes,
-		PathExact:        site.PathExact,
-		PathPrefixRules:  site.PathPrefixRules,
-		ResponseHeaders:  site.ResponseHeaders,
-		AccessLogEnabled: site.AccessLogEnabled,
-		AccessLogPath:    site.AccessLogPath,
-		ErrorLogEnabled:  site.ErrorLogEnabled,
-		ErrorLogPath:     site.ErrorLogPath,
-		HTTP2Enabled:     site.HTTP2Enabled,
-		HTTP3Enabled:     site.HTTP3Enabled,
-		TryFiles:         site.TryFiles,
+		Domain:              site.Domain,
+		Root:                site.Root,
+		Index:               site.Index,
+		Enabled:             site.Enabled,
+		AuthEnabled:         site.AuthEnabled,
+		AuthUsers:           site.AuthUsers,
+		AuthSessionTimeout:  site.AuthSessionTimeout,
+		AuthCookieDomain:    site.AuthCookieDomain,
+		AuthRequireUsername: site.AuthRequireUsername,
+		AuthPasswordEnabled: site.AuthPasswordEnabled,
+		AuthWebAuthnEnabled: site.AuthWebAuthnEnabled,
+		PathPrefixes:        site.PathPrefixes,
+		PathExact:           site.PathExact,
+		PathPrefixRules:     site.PathPrefixRules,
+		ResponseHeaders:     site.ResponseHeaders,
+		AccessLogEnabled:    site.AccessLogEnabled,
+		AccessLogPath:       site.AccessLogPath,
+		ErrorLogEnabled:     site.ErrorLogEnabled,
+		ErrorLogPath:        site.ErrorLogPath,
+		HTTP2Enabled:        site.HTTP2Enabled,
+		HTTP3Enabled:        site.HTTP3Enabled,
+		TryFiles:            site.TryFiles,
 	}
 	if site.BasicAuth != nil {
 		response.BasicAuth = &staticSiteBasicAuthResponse{

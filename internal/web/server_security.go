@@ -101,14 +101,10 @@ func (s *Server) ProxyRequestWithAuth(w http.ResponseWriter, r *http.Request, ru
 		s.proxyManager.ProxyRequest(w, r, rule)
 		return
 	}
-	if s.proxyAuthManager.CheckAuth(r, rule) {
-		s.proxyManager.ProxyRequest(w, r, rule)
+	if !s.enforceSiteAuth(w, r, rule.AccessControlConfig()) {
 		return
 	}
-	if s.proxyAuthManager.ProcessLogin(w, r, rule) {
-		return
-	}
-	s.proxyAuthManager.ShowLoginPage(w, r, rule, "")
+	s.proxyManager.ProxyRequest(w, r, rule)
 }
 
 // securityMiddleware 安全中间件
@@ -167,6 +163,11 @@ func (s *Server) proxyMiddleware(w http.ResponseWriter, r *http.Request) bool {
 	}
 	if strings.HasPrefix(r.URL.Path, "/debug/") {
 		return false
+	}
+	if strings.HasPrefix(r.URL.Path, siteAuthPathPrefix) {
+		if s.handleSiteAuthEndpoint(w, r) {
+			return true
+		}
 	}
 	if s.tryServePHP(w, r) {
 		return true

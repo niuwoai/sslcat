@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.101] - 2026-12-16
+
+### Added
+
+- 代理访问控制支持多种认证组合：可关闭用户名实现「仅密码」登录，支持 WebAuthn 指纹 / Passkey 登录（含「用户名 + 指纹」及「免用户名仅指纹」模式），并提供一次性跨域名指纹绑定链接与设备管理。
+- 静态站点与 PHP 站点对齐代理的统一访问控制能力（网页登录认证、仅密码、指纹 / Passkey 登录），静态站点原有 HTTP Basic Auth 保持兼容。
+
 ## [2.5.100] - 2026-12-02
 
 ### Changed

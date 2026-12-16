@@ -209,10 +209,13 @@ type ProxyRule struct {
 	CloudStorageSecretKey string `json:"cloud_storage_secret_key"` // 秘密密钥
 
 	// 访问控制设置
-	AuthEnabled        bool            `json:"auth_enabled"`         // 是否开启访问控制
-	AuthUsers          []ProxyAuthUser `json:"auth_users,omitempty"` // 用户密码列表
-	AuthSessionTimeout int             `json:"auth_session_timeout"` // 登录有效期（秒），默认3600
-	AuthCookieDomain   string          `json:"auth_cookie_domain"`   // Cookie作用域，默认为代理域名
+	AuthEnabled         bool            `json:"auth_enabled"`                    // 是否开启访问控制
+	AuthUsers           []ProxyAuthUser `json:"auth_users,omitempty"`            // 用户密码列表
+	AuthSessionTimeout  int             `json:"auth_session_timeout"`            // 登录有效期（秒），默认3600
+	AuthCookieDomain    string          `json:"auth_cookie_domain"`              // Cookie作用域，默认为代理域名
+	AuthRequireUsername *bool           `json:"auth_require_username,omitempty"` // 是否需要用户名（nil 默认为 true）
+	AuthPasswordEnabled *bool           `json:"auth_password_enabled,omitempty"` // 是否启用密码登录（nil 默认为 true）
+	AuthWebAuthnEnabled bool            `json:"auth_webauthn_enabled,omitempty"` // 是否启用指纹/Passkey登录
 
 	// 代理超时配置
 	ConnectTimeoutSec        int  `json:"connect_timeout_sec"`         // 连接超时（秒），默认30
@@ -646,6 +649,15 @@ type StaticSite struct {
 	// 密码仅保存 bcrypt 哈希，管理 API 不得返回 PasswordHash。
 	BasicAuth *StaticSiteBasicAuth `json:"basic_auth,omitempty"`
 
+	// 访问控制设置（与代理规则对齐：支持用户名+密码、仅密码、用户名+指纹、仅指纹）
+	AuthEnabled         bool            `json:"auth_enabled,omitempty"`
+	AuthUsers           []ProxyAuthUser `json:"auth_users,omitempty"`
+	AuthSessionTimeout  int             `json:"auth_session_timeout,omitempty"`
+	AuthCookieDomain    string          `json:"auth_cookie_domain,omitempty"`
+	AuthRequireUsername *bool           `json:"auth_require_username,omitempty"`
+	AuthPasswordEnabled *bool           `json:"auth_password_enabled,omitempty"`
+	AuthWebAuthnEnabled bool            `json:"auth_webauthn_enabled,omitempty"`
+
 	// 路径前缀匹配配置
 	PathPrefixes []string `json:"path_prefixes,omitempty"` // 路径前缀列表，如 ["/api/v1/", "/api/v2/"]
 	PathExact    bool     `json:"path_exact"`              // 是否精确匹配路径前缀
@@ -717,6 +729,15 @@ type PHPSite struct {
 	// PHPAdminIni 通过 FastCGI 的 PHP_ADMIN_VALUE 下发站点级 PHP 指令，
 	// 等价于 php-fpm pool 的 php_admin_value。仅白名单指令会被下发。
 	PHPAdminIni map[string]string `json:"php_admin_ini,omitempty"`
+
+	// 访问控制设置（与代理规则对齐：支持用户名+密码、仅密码、用户名+指纹、仅指纹）
+	AuthEnabled         bool            `json:"auth_enabled,omitempty"`
+	AuthUsers           []ProxyAuthUser `json:"auth_users,omitempty"`
+	AuthSessionTimeout  int             `json:"auth_session_timeout,omitempty"`
+	AuthCookieDomain    string          `json:"auth_cookie_domain,omitempty"`
+	AuthRequireUsername *bool           `json:"auth_require_username,omitempty"`
+	AuthPasswordEnabled *bool           `json:"auth_password_enabled,omitempty"`
+	AuthWebAuthnEnabled bool            `json:"auth_webauthn_enabled,omitempty"`
 
 	// 路径前缀匹配配置
 	PathPrefixes []string `json:"path_prefixes,omitempty"` // 路径前缀列表，如 ["/api/v1/", "/api/v2/"]

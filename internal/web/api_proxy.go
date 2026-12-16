@@ -89,10 +89,13 @@ func (s *Server) handleAPIProxyRulesPost(w http.ResponseWriter, r *http.Request)
 		OptimizeHostHeader bool `json:"optimize_host_header"`
 
 		// 访问控制字段
-		AuthEnabled        bool                   `json:"auth_enabled"`
-		AuthUsers          []config.ProxyAuthUser `json:"auth_users"`
-		AuthSessionTimeout int                    `json:"auth_session_timeout"`
-		AuthCookieDomain   string                 `json:"auth_cookie_domain"`
+		AuthEnabled         bool                   `json:"auth_enabled"`
+		AuthUsers           []config.ProxyAuthUser `json:"auth_users"`
+		AuthSessionTimeout  int                    `json:"auth_session_timeout"`
+		AuthCookieDomain    string                 `json:"auth_cookie_domain"`
+		AuthRequireUsername *bool                  `json:"auth_require_username,omitempty"`
+		AuthPasswordEnabled *bool                  `json:"auth_password_enabled,omitempty"`
+		AuthWebAuthnEnabled bool                   `json:"auth_webauthn_enabled,omitempty"`
 
 		// 代理超时配置
 		ConnectTimeoutSec        int               `json:"connect_timeout_sec"`
@@ -120,37 +123,21 @@ func (s *Server) handleAPIProxyRulesPost(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// 验证访问控制配置
-	if req.AuthEnabled {
-		if len(req.AuthUsers) == 0 {
-			w.WriteHeader(http.StatusBadRequest)
-			json.NewEncoder(w).Encode(map[string]string{"error": "auth_users are required when auth is enabled"})
-			return
-		}
-
-		// 验证用户名和密码不为空
-		for i, user := range req.AuthUsers {
-			if strings.TrimSpace(user.Username) == "" || strings.TrimSpace(user.Password) == "" {
-				w.WriteHeader(http.StatusBadRequest)
-				json.NewEncoder(w).Encode(map[string]string{"error": fmt.Sprintf("username and password are required for user %d", i+1)})
-				return
-			}
-		}
-
-		// 设置默认会话超时时间
-		if req.AuthSessionTimeout <= 0 {
-			req.AuthSessionTimeout = 3600 // 默认1小时
-		}
-
-		// 设置默认cookie域名
-		if req.AuthCookieDomain == "" {
-			req.AuthCookieDomain = req.Domain
-		}
-	} else {
-		// 未开启认证时，清空相关字段
-		req.AuthUsers = nil
-		req.AuthSessionTimeout = 0
-		req.AuthCookieDomain = ""
+	// 验证并规范化访问控制配置
+	siteAuth := &config.SiteAuthConfig{
+		Domain:              req.Domain,
+		AuthEnabled:         req.AuthEnabled,
+		AuthUsers:           req.AuthUsers,
+		AuthSessionTimeout:  req.AuthSessionTimeout,
+		AuthCookieDomain:    req.AuthCookieDomain,
+		AuthRequireUsername: req.AuthRequireUsername,
+		AuthPasswordEnabled: req.AuthPasswordEnabled,
+		AuthWebAuthnEnabled: req.AuthWebAuthnEnabled,
+	}
+	if err := siteAuth.NormalizeAndValidate(); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		return
 	}
 
 	// 检查是否已存在该域名
@@ -186,10 +173,13 @@ func (s *Server) handleAPIProxyRulesPost(w http.ResponseWriter, r *http.Request)
 		OptimizeHostHeader: req.OptimizeHostHeader,
 
 		// 访问控制字段
-		AuthEnabled:        req.AuthEnabled,
-		AuthUsers:          req.AuthUsers,
-		AuthSessionTimeout: req.AuthSessionTimeout,
-		AuthCookieDomain:   req.AuthCookieDomain,
+		AuthEnabled:         siteAuth.AuthEnabled,
+		AuthUsers:           siteAuth.AuthUsers,
+		AuthSessionTimeout:  siteAuth.AuthSessionTimeout,
+		AuthCookieDomain:    siteAuth.AuthCookieDomain,
+		AuthRequireUsername: siteAuth.AuthRequireUsername,
+		AuthPasswordEnabled: siteAuth.AuthPasswordEnabled,
+		AuthWebAuthnEnabled: siteAuth.AuthWebAuthnEnabled,
 
 		// 代理超时配置
 		ConnectTimeoutSec:        req.ConnectTimeoutSec,
@@ -356,6 +346,16 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 			CDNDefaultTTLSeconds int    `json:"cdn_ttl_seconds"`
 			// HTTP Host头部优化
 			OptimizeHostHeader bool `json:"optimize_host_header"`
+
+			// 访问控制字段
+			AuthEnabled         bool                   `json:"auth_enabled"`
+			AuthUsers           []config.ProxyAuthUser `json:"auth_users"`
+			AuthSessionTimeout  int                    `json:"auth_session_timeout"`
+			AuthCookieDomain    string                 `json:"auth_cookie_domain"`
+			AuthRequireUsername *bool                  `json:"auth_require_username,omitempty"`
+			AuthPasswordEnabled *bool                  `json:"auth_password_enabled,omitempty"`
+			AuthWebAuthnEnabled bool                   `json:"auth_webauthn_enabled,omitempty"`
+
 			// 代理超时配置 / 自定义头
 			ConnectTimeoutSec        int               `json:"connect_timeout_sec"`
 			KeepAliveTimeoutSec      int               `json:"keep_alive_timeout_sec"`
@@ -428,6 +428,24 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
+		// 验证并规范化访问控制配置
+		siteAuth := &config.SiteAuthConfig{
+			Domain:              req.Domain,
+			AuthEnabled:         req.AuthEnabled,
+			AuthUsers:           req.AuthUsers,
+			AuthSessionTimeout:  req.AuthSessionTimeout,
+			AuthCookieDomain:    req.AuthCookieDomain,
+			AuthRequireUsername: req.AuthRequireUsername,
+			AuthPasswordEnabled: req.AuthPasswordEnabled,
+			AuthWebAuthnEnabled: req.AuthWebAuthnEnabled,
+		}
+		if err := siteAuth.NormalizeAndValidate(); err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+
 		// 创建新规则
 		newRule := config.ProxyRule{
 			Domain:  req.Domain,
@@ -465,6 +483,7 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 
 			UpstreamDebugHeaders: req.UpstreamDebugHeaders,
 		}
+		newRule.ApplyAccessControl(siteAuth)
 
 		cfg.Proxy.Rules = append(cfg.Proxy.Rules, newRule)
 
@@ -507,10 +526,13 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 			OptimizeHostHeader bool `json:"optimize_host_header"`
 
 			// 访问控制字段
-			AuthEnabled        bool                   `json:"auth_enabled"`
-			AuthUsers          []config.ProxyAuthUser `json:"auth_users"`
-			AuthSessionTimeout int                    `json:"auth_session_timeout"`
-			AuthCookieDomain   string                 `json:"auth_cookie_domain"`
+			AuthEnabled         bool                   `json:"auth_enabled"`
+			AuthUsers           []config.ProxyAuthUser `json:"auth_users"`
+			AuthSessionTimeout  int                    `json:"auth_session_timeout"`
+			AuthCookieDomain    string                 `json:"auth_cookie_domain"`
+			AuthRequireUsername *bool                  `json:"auth_require_username,omitempty"`
+			AuthPasswordEnabled *bool                  `json:"auth_password_enabled,omitempty"`
+			AuthWebAuthnEnabled bool                   `json:"auth_webauthn_enabled,omitempty"`
 
 			// 代理超时配置
 			ConnectTimeoutSec        int               `json:"connect_timeout_sec"`
@@ -589,27 +611,25 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 				// 访问控制字段（始终更新，包括禁用访问控制的情况）
 				// 检查是否从启用变为禁用，需要清理 session
 				wasAuthEnabled := cfg.Proxy.Rules[i].AuthEnabled
-				cfg.Proxy.Rules[i].AuthEnabled = req.AuthEnabled
-
-				if req.AuthEnabled {
-					// 启用访问控制时保存用户配置
-					cfg.Proxy.Rules[i].AuthUsers = req.AuthUsers
-					cfg.Proxy.Rules[i].AuthSessionTimeout = req.AuthSessionTimeout
-					if req.AuthCookieDomain != "" {
-						cfg.Proxy.Rules[i].AuthCookieDomain = req.AuthCookieDomain
-					} else {
-						cfg.Proxy.Rules[i].AuthCookieDomain = domain
-					}
-				} else {
-					// 禁用访问控制时清空相关字段
-					cfg.Proxy.Rules[i].AuthUsers = nil
-					cfg.Proxy.Rules[i].AuthSessionTimeout = 0
-					cfg.Proxy.Rules[i].AuthCookieDomain = ""
-
-					// 如果之前是启用状态，清除该域名的所有会话
-					if wasAuthEnabled && s.proxyAuthManager != nil {
-						s.proxyAuthManager.ClearDomainSessions(domain)
-					}
+				siteAuth := &config.SiteAuthConfig{
+					Domain:              domain,
+					AuthEnabled:         req.AuthEnabled,
+					AuthUsers:           req.AuthUsers,
+					AuthSessionTimeout:  req.AuthSessionTimeout,
+					AuthCookieDomain:    req.AuthCookieDomain,
+					AuthRequireUsername: req.AuthRequireUsername,
+					AuthPasswordEnabled: req.AuthPasswordEnabled,
+					AuthWebAuthnEnabled: req.AuthWebAuthnEnabled,
+				}
+				if err := siteAuth.NormalizeAndValidate(); err != nil {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+					return
+				}
+				cfg.Proxy.Rules[i].ApplyAccessControl(siteAuth)
+				if !siteAuth.AuthEnabled && wasAuthEnabled && s.proxyAuthManager != nil {
+					s.proxyAuthManager.ClearDomainSessions(domain)
 				}
 
 				// 代理超时配置
