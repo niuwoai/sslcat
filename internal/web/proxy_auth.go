@@ -580,6 +580,7 @@ func (p *ProxyAuthManager) ShowWebAuthnEnrollPage(w http.ResponseWriter, r *http
         .msg { padding: 0.75rem; border-radius: 6px; margin-bottom: 1rem; font-size: 0.9rem; display: none; }
         .msg.error { background: #fff5f5; color: #c53030; border: 1px solid #feb2b2; display: block; }
         .msg.success { background: #f0fff4; color: #276749; border: 1px solid #9ae6b4; display: block; }
+        .msg.warning { background: #fffbeb; color: #975a16; border: 1px solid #fbd38d; display: block; }
         .actions { margin-top: 1rem; text-align: center; display: none; }
         .actions a { color: #667eea; text-decoration: none; font-weight: 500; }
         .footer { text-align: center; margin-top: 1.25rem; color: #a0aec0; font-size: 0.8rem; }
@@ -706,9 +707,13 @@ func (p *ProxyAuthManager) ShowWebAuthnEnrollPage(w http.ResponseWriter, r *http
                     throw new Error(finishData.error || '绑定失败');
                 }
 
-                setStatus('success', '指纹 / Passkey 绑定成功！现在可以在此站点使用指纹登录了。');
+                if (finishData.webauthn_active === false) {
+                    setStatus('warning', '指纹设备已绑定成功！但该站点尚未保存「指纹 / Passkey 登录」设置，请返回 SSLcat 管理面板点击保存后再访问站点。');
+                } else {
+                    setStatus('success', '指纹 / Passkey 绑定成功！现在可以在此站点使用指纹登录了。');
+                    document.getElementById('done-actions').style.display = 'block';
+                }
                 document.getElementById('enroll-form').style.display = 'none';
-                document.getElementById('done-actions').style.display = 'block';
             } catch (err) {
                 if (err && err.name === 'NotAllowedError') {
                     setStatus('error', '已取消指纹绑定或操作超时，请重试');

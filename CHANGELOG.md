@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.102] - 2026-12-22
+
+### Changed
+
+- 访问控制认证方式设置改为四选一独立模式卡片（「用户名 + 密码」「仅密码」「用户名 + 指纹 / Passkey」「仅指纹 / Passkey」），指纹模式下可选勾选备用密码登录，消除原开关紧挨易误点的问题。
+- 清理威胁情报默认源中已下线/合并的失效源（移除 `Malware Domains`、`Spamhaus EDROP`，修正 `Tor Exit Nodes` URL 为 `torbulkexitlist`，默认关闭需 Auth-Key 的 `Malware Bazaar` / `URLhaus`）。
+
+### Fixed
+
+- 修复配置差异保存（`diffMap` / `cleanZeroValues`）过滤 `*bool` 显式 `false` 字段的问题，确保「仅密码」「仅指纹」等访问控制配置及站点级覆盖项在保存和重启后不再回退为默认值。
+- 新增 `PUT /api/site-auth/config` 访问控制快速保存接口；已存在站点在访问控制区提示未保存更改，点击「生成绑定链接」时自动保存访问控制设置，且绑定页检测服务端是否已启用指纹登录并给出明确提示，解决绑定指纹后登录页不显示指纹入口的问题。
+- 威胁情报更新器统一通过 `fetchFeed` 校验 HTTP 2xx 状态码并附带 `User-Agent`，修复非 2xx 响应被误报为成功及 PhishTank 403 问题。
+
 ## [2.5.101] - 2026-12-16
 
 ### Added

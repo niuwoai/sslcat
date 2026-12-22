@@ -14,6 +14,7 @@ import (
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/sirupsen/logrus"
 	"github.com/xurenlu/sslcat/internal/config"
+	"github.com/xurenlu/sslcat/internal/security"
 )
 
 func TestSiteAuthConfigNormalizeAndValidate(t *testing.T) {
@@ -429,5 +430,113 @@ func TestSiteWebAuthnStoreAndEnrollFlow(t *testing.T) {
 	afterDelete, err := store.ListCredentials("w3.niuwoai.com")
 	if err != nil || len(afterDelete) != 0 {
 		t.Fatalf("expected 0 credentials after delete, got err=%v len=%d", err, len(afterDelete))
+	}
+}
+
+func TestSiteAuthQuickSaveAPI(t *testing.T) {
+	logger := logrus.New()
+	configPath := filepath.Join(t.TempDir(), "sslcat.conf")
+	if err := os.WriteFile(configPath, []byte("{}"), 0600); err != nil {
+		t.Fatalf("write empty config: %v", err)
+	}
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		t.Fatalf("load initial config: %v", err)
+	}
+	cfg.Proxy.Rules = []config.ProxyRule{
+		{
+			Domain:              "imac.83d.me",
+			Target:              "127.0.0.1",
+			Port:                8080,
+			Enabled:             true,
+			AuthEnabled:         true,
+			AuthRequireUsername: config.BoolPtr(true),
+			AuthPasswordEnabled: config.BoolPtr(true),
+			AuthWebAuthnEnabled: false,
+			AuthUsers:           []config.ProxyAuthUser{{Username: "admin", Password: "secret"}},
+			AuthSessionTimeout:  3600,
+			AuthCookieDomain:    "imac.83d.me",
+		},
+	}
+	if err := cfg.Save(configPath); err != nil {
+		t.Fatalf("save initial config: %v", err)
+	}
+
+	s := &Server{
+		config:           cfg,
+		log:              logrus.NewEntry(logger),
+		sessionManager:   &SessionManager{log: logger},
+		tokenStore:       security.NewTokenStore(filepath.Join(t.TempDir(), "tokens.json")),
+		proxyAuthManager: NewProxyAuthManager(logger),
+	}
+	token, err := s.tokenStore.Generate(security.TokenRoleWrite, "site-auth-quick-save")
+	if err != nil {
+		t.Fatalf("generate token: %v", err)
+	}
+
+	// Switch to fingerprint-only without username
+	payload, _ := json.Marshal(map[string]interface{}{
+		"site_type":             "proxy",
+		"domain":                "imac.83d.me",
+		"auth_enabled":          true,
+		"auth_require_username": false,
+		"auth_password_enabled": false,
+		"auth_webauthn_enabled": true,
+		"auth_users":            []interface{}{},
+		"auth_session_timeout":  3600,
+		"auth_cookie_domain":    "imac.83d.me",
+	})
+	req := httptest.NewRequest(http.MethodPut, "/sslcat-panel/api/site-auth/config", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token.Token)
+	rec := httptest.NewRecorder()
+	s.handleAPISiteAuthConfig(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Verify in-memory config and rendered login page
+	authCfg := s.resolveSiteAuthConfigForHost("imac.83d.me")
+	if authCfg == nil || authCfg.IsRequireUsername() || authCfg.IsPasswordEnabled() || !authCfg.IsWebAuthnEnabled() {
+		t.Fatalf("unexpected resolved authCfg after quick save: %+v", authCfg)
+	}
+	loginRec := httptest.NewRecorder()
+	loginReq := httptest.NewRequest(http.MethodGet, "https://imac.83d.me/", nil)
+	s.proxyAuthManager.ShowSiteLoginPage(loginRec, loginReq, authCfg, "")
+	htmlBody := loginRec.Body.String()
+	if strings.Contains(htmlBody, `name="username"`) || strings.Contains(htmlBody, `name="password"`) {
+		t.Fatalf("fingerprint-only login page must not contain username/password inputs")
+	}
+	if !strings.Contains(htmlBody, "startWebAuthnLogin") {
+		t.Fatalf("fingerprint-only login page must contain fingerprint login button")
+	}
+
+	// Verify on-disk config survives reload without losing explicit false flags
+	reloaded, err := config.Load(configPath)
+	if err != nil {
+		t.Fatalf("reload config from disk: %v", err)
+	}
+	reloadedAuth := reloaded.Proxy.Rules[0].AccessControlConfig()
+	if reloadedAuth.IsRequireUsername() || reloadedAuth.IsPasswordEnabled() || !reloadedAuth.IsWebAuthnEnabled() {
+		t.Fatalf("reloaded config lost explicit false flags: reqUser=%v pwd=%v webauthn=%v",
+			reloadedAuth.IsRequireUsername(), reloadedAuth.IsPasswordEnabled(), reloadedAuth.IsWebAuthnEnabled())
+	}
+
+	// Non-existent site returns 404
+	missingPayload, _ := json.Marshal(map[string]interface{}{
+		"site_type":             "proxy",
+		"domain":                "not-found.example.com",
+		"auth_enabled":          true,
+		"auth_require_username": false,
+		"auth_password_enabled": false,
+		"auth_webauthn_enabled": true,
+	})
+	missingReq := httptest.NewRequest(http.MethodPut, "/sslcat-panel/api/site-auth/config", bytes.NewReader(missingPayload))
+	missingReq.Header.Set("Content-Type", "application/json")
+	missingReq.Header.Set("Authorization", "Bearer "+token.Token)
+	missingRec := httptest.NewRecorder()
+	s.handleAPISiteAuthConfig(missingRec, missingReq)
+	if missingRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing site, got %d", missingRec.Code)
 	}
 }

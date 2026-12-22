@@ -787,6 +787,7 @@ func (s *Server) setupRoutes() {
 	}
 
 	// 站点访问控制 WebAuthn 管理 API（代理 / 静态站点 / PHP 站点共用）
+	s.mux.HandleFunc(cfg.AdminPrefix+"/api/site-auth/config", s.handleAPISiteAuthConfig)
 	s.mux.HandleFunc(cfg.AdminPrefix+"/api/site-auth/webauthn/credentials", s.handleAPISiteAuthWebAuthnCredentials)
 	s.mux.HandleFunc(cfg.AdminPrefix+"/api/site-auth/webauthn/enroll-token", s.handleAPISiteAuthWebAuthnEnrollToken)
 	s.mux.HandleFunc(cfg.AdminPrefix+"/api/site-auth/webauthn/credentials/delete", s.handleAPISiteAuthWebAuthnDeleteCredential)

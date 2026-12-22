@@ -422,3 +422,95 @@ func TestSaveConfigWithZeroValues(t *testing.T) {
 
 	t.Logf("保存的配置文件内容:\n%s", string(data))
 }
+
+func TestSaveConfigPreservesExplicitFalseAuthFlags(t *testing.T) {
+	tempDir := t.TempDir()
+	configFile := filepath.Join(tempDir, "sslcat.conf")
+
+	testConfig := getDefaultConfig()
+	testConfig.Proxy.Rules = []ProxyRule{
+		{
+			Domain:              "imac.83d.me",
+			Target:              "127.0.0.1",
+			Port:                8080,
+			Enabled:             true,
+			AuthEnabled:         true,
+			AuthRequireUsername: BoolPtr(false),
+			AuthPasswordEnabled: BoolPtr(false),
+			AuthWebAuthnEnabled: true,
+			AuthSessionTimeout:  3600,
+			AuthCookieDomain:    "imac.83d.me",
+			WAFEnabled:          BoolPtr(false),
+		},
+	}
+	testConfig.StaticSites = []StaticSite{
+		{
+			Domain:              "static-fp.example.com",
+			Root:                "/var/www/static",
+			Index:               "index.html",
+			Enabled:             true,
+			AuthEnabled:         true,
+			AuthRequireUsername: BoolPtr(false),
+			AuthPasswordEnabled: BoolPtr(true),
+			AuthUsers:           []ProxyAuthUser{{Password: "secret"}},
+			AuthWebAuthnEnabled: false,
+		},
+	}
+	testConfig.PHPSites = []PHPSite{
+		{
+			Domain:              "php-fp.example.com",
+			Root:                "/var/www/php",
+			Index:               "index.php",
+			Enabled:             true,
+			FCGIAddr:            "127.0.0.1:9000",
+			AuthEnabled:         true,
+			AuthRequireUsername: BoolPtr(true),
+			AuthPasswordEnabled: BoolPtr(false),
+			AuthWebAuthnEnabled: true,
+		},
+	}
+
+	if err := testConfig.Save(configFile); err != nil {
+		t.Fatalf("保存配置失败: %v", err)
+	}
+
+	loaded, err := Load(configFile)
+	if err != nil {
+		t.Fatalf("加载配置失败: %v", err)
+	}
+
+	if len(loaded.Proxy.Rules) != 1 {
+		t.Fatalf("期望 1 条代理规则，实际 %d", len(loaded.Proxy.Rules))
+	}
+	proxyAuth := loaded.Proxy.Rules[0].AccessControlConfig()
+	if proxyAuth.IsRequireUsername() {
+		t.Error("代理规则 auth_require_username 应保持为 false")
+	}
+	if proxyAuth.IsPasswordEnabled() {
+		t.Error("代理规则 auth_password_enabled 应保持为 false")
+	}
+	if !proxyAuth.IsWebAuthnEnabled() {
+		t.Error("代理规则 auth_webauthn_enabled 应保持为 true")
+	}
+	if loaded.Proxy.Rules[0].WAFEnabled == nil || *loaded.Proxy.Rules[0].WAFEnabled {
+		t.Error("代理规则 waf_enabled 应保持显式 false")
+	}
+
+	if len(loaded.StaticSites) != 1 {
+		t.Fatalf("期望 1 个静态站点，实际 %d", len(loaded.StaticSites))
+	}
+	staticAuth := loaded.StaticSites[0].AccessControlConfig()
+	if staticAuth.IsRequireUsername() || !staticAuth.IsPasswordEnabled() || staticAuth.IsWebAuthnEnabled() {
+		t.Errorf("静态站点仅密码配置未正确持久化: reqUser=%v pwd=%v webauthn=%v",
+			staticAuth.IsRequireUsername(), staticAuth.IsPasswordEnabled(), staticAuth.IsWebAuthnEnabled())
+	}
+
+	if len(loaded.PHPSites) != 1 {
+		t.Fatalf("期望 1 个 PHP 站点，实际 %d", len(loaded.PHPSites))
+	}
+	phpAuth := loaded.PHPSites[0].AccessControlConfig()
+	if !phpAuth.IsRequireUsername() || phpAuth.IsPasswordEnabled() || !phpAuth.IsWebAuthnEnabled() {
+		t.Errorf("PHP 站点用户名+指纹配置未正确持久化: reqUser=%v pwd=%v webauthn=%v",
+			phpAuth.IsRequireUsername(), phpAuth.IsPasswordEnabled(), phpAuth.IsWebAuthnEnabled())
+	}
+}

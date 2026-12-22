@@ -92,6 +92,7 @@ const StaticSiteEdit: React.FC = () => {
   
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [savedAccessControl, setSavedAccessControl] = useState<SiteAccessControlValue | null>(null)
 
   // 加载站点数据
   useEffect(() => {
@@ -112,6 +113,8 @@ const StaticSiteEdit: React.FC = () => {
         const site = data.sites.find((s: any) => s.domain === domain)
         
         if (site) {
+          const parsedAccessControl = parseSiteAccessControlFromApi(site)
+          setSavedAccessControl(parsedAccessControl)
           setFormData({
             domain: site.domain || '',
             root: site.root || '',
@@ -131,7 +134,7 @@ const StaticSiteEdit: React.FC = () => {
             basic_auth_username: site.basic_auth?.username ?? '',
             basic_auth_password: '',
             basic_auth_password_set: site.basic_auth?.password_set ?? false,
-            access_control: parseSiteAccessControlFromApi(site),
+            access_control: parsedAccessControl,
           })
         }
       } catch (error) {
@@ -543,6 +546,10 @@ const StaticSiteEdit: React.FC = () => {
               value={formData.access_control}
               onChange={(next) => handleInputChange('access_control', next)}
               adminPrefix={adminPrefix}
+              siteType="static"
+              isExistingSite={Boolean(domain)}
+              savedValue={savedAccessControl}
+              onSaved={(saved) => setSavedAccessControl(saved)}
             />
           </CardBody>
         </Card>

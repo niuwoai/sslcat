@@ -93,8 +93,9 @@ type ThreatIntelManager struct {
 	persistenceWaitGroup sync.WaitGroup
 
 	// 持久化
-	rotator *logger.Rotator
-	DB      *ThreatIntelDB // SQLite数据库（公开以便访问）
+	rotator    *logger.Rotator
+	DB         *ThreatIntelDB // SQLite数据库（公开以便访问）
+	httpClient *http.Client   // 可选自定义 HTTP 客户端（用于测试）
 }
 
 const iocPersistenceQueueSize = 512
@@ -177,15 +178,7 @@ func (tim *ThreatIntelManager) Stop() {
 
 // initSources 初始化威胁情报源
 func (tim *ThreatIntelManager) initSources() {
-	// 免费威胁情报源
-	tim.sources["malware_domains"] = &ThreatIntelSource{
-		Name:       "Malware Domains",
-		URL:        "https://mirror1.malwaredomains.com/files/domains.txt",
-		Enabled:    true,
-		UpdateFreq: 6 * time.Hour,
-		IOCs:       make(map[string]*IOC),
-	}
-
+	// 免费威胁情报源（仅默认启用可稳定访问的公开源；已下线或合并的源已清理）
 	tim.sources["emerging_threats"] = &ThreatIntelSource{
 		Name:       "Emerging Threats",
 		URL:        "https://rules.emergingthreats.net/blockrules/compromised-ips.txt",
@@ -194,18 +187,10 @@ func (tim *ThreatIntelManager) initSources() {
 		IOCs:       make(map[string]*IOC),
 	}
 
-	// 新增免费数据源
+	// Spamhaus DROP（Spamhaus 已将 EDROP 合并至 DROP）
 	tim.sources["spamhaus_drop"] = &ThreatIntelSource{
 		Name:       "Spamhaus DROP",
 		URL:        "https://www.spamhaus.org/drop/drop.txt",
-		Enabled:    true,
-		UpdateFreq: 6 * time.Hour,
-		IOCs:       make(map[string]*IOC),
-	}
-
-	tim.sources["spamhaus_edrop"] = &ThreatIntelSource{
-		Name:       "Spamhaus EDROP",
-		URL:        "https://www.spamhaus.org/drop/edrop.txt",
 		Enabled:    true,
 		UpdateFreq: 6 * time.Hour,
 		IOCs:       make(map[string]*IOC),
@@ -245,7 +230,7 @@ func (tim *ThreatIntelManager) initSources() {
 
 	tim.sources["tor_exit_nodes"] = &ThreatIntelSource{
 		Name: "Tor Exit Nodes",
-		URL:  "https://check.torproject.org/tor-exit-nodes.txt",
+		URL:  "https://check.torproject.org/torbulkexitlist",
 		// 在部分网络环境中该源长期不可达。默认关闭，管理员仍可在情报源管理中按需启用。
 		Enabled:    false,
 		UpdateFreq: 1 * time.Hour,
@@ -253,17 +238,19 @@ func (tim *ThreatIntelManager) initSources() {
 	}
 
 	tim.sources["malware_bazaar"] = &ThreatIntelSource{
-		Name:       "Malware Bazaar",
-		URL:        "https://bazaar.abuse.ch/export/txt/recent/",
-		Enabled:    true,
+		Name: "Malware Bazaar",
+		URL:  "https://bazaar.abuse.ch/export/txt/sha256/recent/",
+		// abuse.ch 已对公开文本导出启用 Auth-Key 限制（无 Key 时返回 410），默认关闭。
+		Enabled:    false,
 		UpdateFreq: 2 * time.Hour,
 		IOCs:       make(map[string]*IOC),
 	}
 
 	tim.sources["urlhaus"] = &ThreatIntelSource{
-		Name:       "URLhaus",
-		URL:        "https://urlhaus.abuse.ch/downloads/urlhaus.txt",
-		Enabled:    true,
+		Name: "URLhaus",
+		URL:  "https://urlhaus.abuse.ch/downloads/text_online/",
+		// abuse.ch 已对公开文本导出启用 Auth-Key 限制（无 Key 时返回 410），默认关闭。
+		Enabled:    false,
 		UpdateFreq: 1 * time.Hour,
 		IOCs:       make(map[string]*IOC),
 	}
@@ -275,6 +262,38 @@ func (tim *ThreatIntelManager) initSources() {
 		UpdateFreq: 4 * time.Hour,
 		IOCs:       make(map[string]*IOC),
 	}
+}
+
+// fetchFeed 拉取威胁情报源并校验 HTTP 2xx 状态码，避免 403/404/410 被误判为更新成功。
+func (tim *ThreatIntelManager) fetchFeed(source *ThreatIntelSource) ([]byte, error) {
+	req, err := http.NewRequest(http.MethodGet, source.URL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("构造请求失败: %w", err)
+	}
+	req.Header.Set("User-Agent", "SSLcat-ThreatIntel/2.5")
+	if source.APIKey != "" {
+		req.Header.Set("Auth-Key", source.APIKey)
+	}
+
+	client := tim.httpClient
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("下载失败: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf("下载失败: HTTP %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("读取响应失败: %w", err)
+	}
+	return body, nil
 }
 
 // updateLoop 更新循环
@@ -376,16 +395,9 @@ func (tim *ThreatIntelManager) updateSource(name string, source *ThreatIntelSour
 // updateMalwareDomains 更新恶意域名列表
 // 返回: (iocsAdded, dataSizeBytes, success, errorMessage)
 func (tim *ThreatIntelManager) updateMalwareDomains(source *ThreatIntelSource) (int, int64, bool, string) {
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(source.URL)
+	body, err := tim.fetchFeed(source)
 	if err != nil {
-		return 0, 0, false, fmt.Sprintf("下载失败: %v", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return 0, 0, false, fmt.Sprintf("读取响应失败: %v", err)
+		return 0, 0, false, err.Error()
 	}
 
 	dataSizeBytes := int64(len(body))
@@ -422,16 +434,9 @@ func (tim *ThreatIntelManager) updateMalwareDomains(source *ThreatIntelSource) (
 // updateEmergingThreats 更新Emerging Threats数据
 // 返回: (iocsAdded, dataSizeBytes, success, errorMessage)
 func (tim *ThreatIntelManager) updateEmergingThreats(source *ThreatIntelSource) (int, int64, bool, string) {
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(source.URL)
+	body, err := tim.fetchFeed(source)
 	if err != nil {
-		return 0, 0, false, fmt.Sprintf("下载失败: %v", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return 0, 0, false, fmt.Sprintf("读取响应失败: %v", err)
+		return 0, 0, false, err.Error()
 	}
 
 	dataSizeBytes := int64(len(body))
@@ -681,16 +686,9 @@ func ValidateHash(hash string) bool {
 // updateSpamhausDROP 更新Spamhaus DROP列表
 // 返回: (iocsAdded, dataSizeBytes, success, errorMessage)
 func (tim *ThreatIntelManager) updateSpamhausDROP(source *ThreatIntelSource) (int, int64, bool, string) {
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(source.URL)
+	body, err := tim.fetchFeed(source)
 	if err != nil {
-		return 0, 0, false, fmt.Sprintf("下载失败: %v", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return 0, 0, false, fmt.Sprintf("读取响应失败: %v", err)
+		return 0, 0, false, err.Error()
 	}
 
 	dataSizeBytes := int64(len(body))
@@ -727,16 +725,9 @@ func (tim *ThreatIntelManager) updateSpamhausDROP(source *ThreatIntelSource) (in
 // updateSpamhausEDROP 更新Spamhaus EDROP列表
 // 返回: (iocsAdded, dataSizeBytes, success, errorMessage)
 func (tim *ThreatIntelManager) updateSpamhausEDROP(source *ThreatIntelSource) (int, int64, bool, string) {
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(source.URL)
+	body, err := tim.fetchFeed(source)
 	if err != nil {
-		return 0, 0, false, fmt.Sprintf("下载失败: %v", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return 0, 0, false, fmt.Sprintf("读取响应失败: %v", err)
+		return 0, 0, false, err.Error()
 	}
 
 	dataSizeBytes := int64(len(body))
@@ -772,16 +763,9 @@ func (tim *ThreatIntelManager) updateSpamhausEDROP(source *ThreatIntelSource) (i
 // updateOpenPhish 更新OpenPhish钓鱼网站列表
 // 返回: (iocsAdded, dataSizeBytes, success, errorMessage)
 func (tim *ThreatIntelManager) updateOpenPhish(source *ThreatIntelSource) (int, int64, bool, string) {
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(source.URL)
+	body, err := tim.fetchFeed(source)
 	if err != nil {
-		return 0, 0, false, fmt.Sprintf("下载失败: %v", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return 0, 0, false, fmt.Sprintf("读取响应失败: %v", err)
+		return 0, 0, false, err.Error()
 	}
 
 	dataSizeBytes := int64(len(body))
@@ -817,16 +801,9 @@ func (tim *ThreatIntelManager) updateOpenPhish(source *ThreatIntelSource) (int, 
 // updatePhishTank 更新PhishTank钓鱼网站列表
 // 返回: (iocsAdded, dataSizeBytes, success, errorMessage)
 func (tim *ThreatIntelManager) updatePhishTank(source *ThreatIntelSource) (int, int64, bool, string) {
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(source.URL)
+	body, err := tim.fetchFeed(source)
 	if err != nil {
-		return 0, 0, false, fmt.Sprintf("下载失败: %v", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return 0, 0, false, fmt.Sprintf("读取响应失败: %v", err)
+		return 0, 0, false, err.Error()
 	}
 
 	dataSizeBytes := int64(len(body))
@@ -867,16 +844,9 @@ func (tim *ThreatIntelManager) updatePhishTank(source *ThreatIntelSource) (int, 
 // updateBlocklistDE 更新Blocklist.de列表
 // 返回: (iocsAdded, dataSizeBytes, success, errorMessage)
 func (tim *ThreatIntelManager) updateBlocklistDE(source *ThreatIntelSource) (int, int64, bool, string) {
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(source.URL)
+	body, err := tim.fetchFeed(source)
 	if err != nil {
-		return 0, 0, false, fmt.Sprintf("下载失败: %v", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return 0, 0, false, fmt.Sprintf("读取响应失败: %v", err)
+		return 0, 0, false, err.Error()
 	}
 
 	dataSizeBytes := int64(len(body))
@@ -912,16 +882,9 @@ func (tim *ThreatIntelManager) updateBlocklistDE(source *ThreatIntelSource) (int
 // updateDShield 更新DShield威胁情报
 // 返回: (iocsAdded, dataSizeBytes, success, errorMessage)
 func (tim *ThreatIntelManager) updateDShield(source *ThreatIntelSource) (int, int64, bool, string) {
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(source.URL)
+	body, err := tim.fetchFeed(source)
 	if err != nil {
-		return 0, 0, false, fmt.Sprintf("下载失败: %v", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return 0, 0, false, fmt.Sprintf("读取响应失败: %v", err)
+		return 0, 0, false, err.Error()
 	}
 
 	dataSizeBytes := int64(len(body))
@@ -958,16 +921,9 @@ func (tim *ThreatIntelManager) updateDShield(source *ThreatIntelSource) (int, in
 // updateTorExitNodes 更新Tor出口节点列表
 // 返回: (iocsAdded, dataSizeBytes, success, errorMessage)
 func (tim *ThreatIntelManager) updateTorExitNodes(source *ThreatIntelSource) (int, int64, bool, string) {
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(source.URL)
+	body, err := tim.fetchFeed(source)
 	if err != nil {
-		return 0, 0, false, fmt.Sprintf("下载失败: %v", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return 0, 0, false, fmt.Sprintf("读取响应失败: %v", err)
+		return 0, 0, false, err.Error()
 	}
 
 	dataSizeBytes := int64(len(body))
@@ -1003,16 +959,9 @@ func (tim *ThreatIntelManager) updateTorExitNodes(source *ThreatIntelSource) (in
 // updateMalwareBazaar 更新Malware Bazaar恶意软件列表
 // 返回: (iocsAdded, dataSizeBytes, success, errorMessage)
 func (tim *ThreatIntelManager) updateMalwareBazaar(source *ThreatIntelSource) (int, int64, bool, string) {
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(source.URL)
+	body, err := tim.fetchFeed(source)
 	if err != nil {
-		return 0, 0, false, fmt.Sprintf("下载失败: %v", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return 0, 0, false, fmt.Sprintf("读取响应失败: %v", err)
+		return 0, 0, false, err.Error()
 	}
 
 	dataSizeBytes := int64(len(body))
@@ -1049,16 +998,9 @@ func (tim *ThreatIntelManager) updateMalwareBazaar(source *ThreatIntelSource) (i
 // updateURLhaus 更新URLhaus恶意URL列表
 // 返回: (iocsAdded, dataSizeBytes, success, errorMessage)
 func (tim *ThreatIntelManager) updateURLhaus(source *ThreatIntelSource) (int, int64, bool, string) {
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(source.URL)
+	body, err := tim.fetchFeed(source)
 	if err != nil {
-		return 0, 0, false, fmt.Sprintf("下载失败: %v", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return 0, 0, false, fmt.Sprintf("读取响应失败: %v", err)
+		return 0, 0, false, err.Error()
 	}
 
 	dataSizeBytes := int64(len(body))
@@ -1095,16 +1037,9 @@ func (tim *ThreatIntelManager) updateURLhaus(source *ThreatIntelSource) (int, in
 // updateFeodoTracker 更新Feodo Tracker僵尸网络列表
 // 返回: (iocsAdded, dataSizeBytes, success, errorMessage)
 func (tim *ThreatIntelManager) updateFeodoTracker(source *ThreatIntelSource) (int, int64, bool, string) {
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(source.URL)
+	body, err := tim.fetchFeed(source)
 	if err != nil {
-		return 0, 0, false, fmt.Sprintf("下载失败: %v", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return 0, 0, false, fmt.Sprintf("读取响应失败: %v", err)
+		return 0, 0, false, err.Error()
 	}
 
 	dataSizeBytes := int64(len(body))

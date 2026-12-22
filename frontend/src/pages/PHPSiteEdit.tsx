@@ -104,6 +104,7 @@ const PHPSiteEdit: React.FC = () => {
   
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [savedAccessControl, setSavedAccessControl] = useState<SiteAccessControlValue | null>(null)
 
   // 加载站点数据
   useEffect(() => {
@@ -124,6 +125,8 @@ const PHPSiteEdit: React.FC = () => {
         const site = data.sites.find((s: any) => s.domain === domain)
         
         if (site) {
+          const parsedAccessControl = parseSiteAccessControlFromApi(site)
+          setSavedAccessControl(parsedAccessControl)
           setFormData({
             domain: site.domain || '',
             root: site.root || '',
@@ -145,7 +148,7 @@ const PHPSiteEdit: React.FC = () => {
             error_log_path: site.error_log_path || '',
             http2_enabled: site.http2_enabled ?? null,
             http3_enabled: site.http3_enabled ?? null,
-            access_control: parseSiteAccessControlFromApi(site),
+            access_control: parsedAccessControl,
           })
         }
       } catch (error) {
@@ -678,6 +681,10 @@ const PHPSiteEdit: React.FC = () => {
               value={formData.access_control}
               onChange={(next) => handleInputChange('access_control', next)}
               adminPrefix={adminPrefix}
+              siteType="php"
+              isExistingSite={Boolean(domain)}
+              savedValue={savedAccessControl}
+              onSaved={(saved) => setSavedAccessControl(saved)}
             />
           </CardBody>
         </Card>

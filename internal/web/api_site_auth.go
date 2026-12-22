@@ -204,12 +204,16 @@ func (s *Server) handleSiteWebAuthnRegisterFinish(w http.ResponseWriter, r *http
 		return
 	}
 
-	s.log.Infof("站点 WebAuthn 指纹绑定成功: domain=%s, username=%q, device=%s", cred.Domain, cred.Username, cred.DeviceName)
+	authCfg := s.resolveSiteAuthConfigForHost(cred.Domain)
+	webauthnActive := authCfg != nil && authCfg.AuthEnabled && authCfg.IsWebAuthnEnabled()
+
+	s.log.Infof("站点 WebAuthn 指纹绑定成功: domain=%s, username=%q, device=%s, webauthn_active=%v", cred.Domain, cred.Username, cred.DeviceName, webauthnActive)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"success":    true,
-		"credential": cred,
+		"success":         true,
+		"credential":      cred,
+		"webauthn_active": webauthnActive,
 	})
 }
 
@@ -452,5 +456,133 @@ func (s *Server) handleAPISiteAuthWebAuthnDeleteCredential(w http.ResponseWriter
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"success": true,
 		"message": "指纹凭证已删除",
+	})
+}
+
+// handleAPISiteAuthConfig 快速保存已存在站点（代理/静态/PHP）的访问控制配置，
+// 避免用户在绑定指纹后未滚动到页面底部保存导致站点仍使用旧的登录方式。
+func (s *Server) handleAPISiteAuthConfig(w http.ResponseWriter, r *http.Request) {
+	if !s.authorizeAPI(w, r, false) {
+		return
+	}
+	if r.Method != http.MethodPut && r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		SiteType            string                 `json:"site_type"` // proxy | static | php
+		Domain              string                 `json:"domain"`
+		AuthEnabled         bool                   `json:"auth_enabled"`
+		AuthUsers           []config.ProxyAuthUser `json:"auth_users,omitempty"`
+		AuthSessionTimeout  int                    `json:"auth_session_timeout,omitempty"`
+		AuthCookieDomain    string                 `json:"auth_cookie_domain,omitempty"`
+		AuthRequireUsername *bool                  `json:"auth_require_username,omitempty"`
+		AuthPasswordEnabled *bool                  `json:"auth_password_enabled,omitempty"`
+		AuthWebAuthnEnabled bool                   `json:"auth_webauthn_enabled,omitempty"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+
+	domain := strings.TrimSpace(req.Domain)
+	if domain == "" {
+		writeJSONError(w, http.StatusBadRequest, "domain is required")
+		return
+	}
+
+	siteAuth := &config.SiteAuthConfig{
+		Domain:              domain,
+		AuthEnabled:         req.AuthEnabled,
+		AuthUsers:           req.AuthUsers,
+		AuthSessionTimeout:  req.AuthSessionTimeout,
+		AuthCookieDomain:    req.AuthCookieDomain,
+		AuthRequireUsername: req.AuthRequireUsername,
+		AuthPasswordEnabled: req.AuthPasswordEnabled,
+		AuthWebAuthnEnabled: req.AuthWebAuthnEnabled,
+	}
+	if err := siteAuth.NormalizeAndValidate(); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	siteType := strings.ToLower(strings.TrimSpace(req.SiteType))
+	cfg := s.configSnapshot()
+	found := false
+	wasAuthEnabled := false
+	isProxy := false
+
+	applyToProxy := func() bool {
+		for i := range cfg.Proxy.Rules {
+			if strings.EqualFold(cfg.Proxy.Rules[i].Domain, domain) {
+				wasAuthEnabled = cfg.Proxy.Rules[i].AuthEnabled
+				cfg.Proxy.Rules[i].ApplyAccessControl(siteAuth)
+				isProxy = true
+				return true
+			}
+		}
+		return false
+	}
+	applyToStatic := func() bool {
+		for i := range cfg.StaticSites {
+			if strings.EqualFold(cfg.StaticSites[i].Domain, domain) {
+				wasAuthEnabled = cfg.StaticSites[i].AuthEnabled
+				cfg.StaticSites[i].ApplyAccessControl(siteAuth)
+				return true
+			}
+		}
+		return false
+	}
+	applyToPHP := func() bool {
+		for i := range cfg.PHPSites {
+			if strings.EqualFold(cfg.PHPSites[i].Domain, domain) {
+				wasAuthEnabled = cfg.PHPSites[i].AuthEnabled
+				cfg.PHPSites[i].ApplyAccessControl(siteAuth)
+				return true
+			}
+		}
+		return false
+	}
+
+	switch siteType {
+	case "proxy":
+		found = applyToProxy()
+	case "static":
+		found = applyToStatic()
+	case "php":
+		found = applyToPHP()
+	default:
+		found = applyToProxy() || applyToStatic() || applyToPHP()
+	}
+
+	if !found {
+		writeJSONError(w, http.StatusNotFound, "站点尚未创建，请先保存完整站点配置")
+		return
+	}
+
+	if err := s.updateConfig(func(current *config.Config) error { *current = *cfg; return nil }); err != nil {
+		s.log.Errorf("快速保存站点访问控制配置失败: domain=%s, err=%v", domain, err)
+		writeJSONError(w, http.StatusInternalServerError, "保存配置失败: "+err.Error())
+		return
+	}
+
+	if isProxy && s.proxyManager != nil {
+		if err := s.proxyManager.Reload(s.config); err != nil {
+			s.log.Warnf("快速保存访问控制后重载代理配置警告: %v", err)
+		}
+	}
+	if wasAuthEnabled && !siteAuth.AuthEnabled && s.proxyAuthManager != nil {
+		s.proxyAuthManager.ClearDomainSessions(domain)
+	}
+
+	s.log.Infof("已快速保存站点访问控制配置: domain=%s, type=%s, enabled=%v, req_user=%v, pwd=%v, webauthn=%v",
+		domain, siteType, siteAuth.AuthEnabled, siteAuth.IsRequireUsername(), siteAuth.IsPasswordEnabled(), siteAuth.IsWebAuthnEnabled())
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"success":     true,
+		"domain":      domain,
+		"auth_config": siteAuth,
 	})
 }

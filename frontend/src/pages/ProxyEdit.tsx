@@ -183,6 +183,7 @@ const ProxyEdit: React.FC = () => {
   const toast = useToast()
   const [loading, setLoading] = useState(false)
   const [initialLoading, setInitialLoading] = useState(true)
+  const [savedAccessControl, setSavedAccessControl] = useState<SiteAccessControlValue | null>(null)
   const { adminPrefix } = useConfig()
   const t = useTranslation()
   
@@ -360,6 +361,8 @@ const ProxyEdit: React.FC = () => {
             }
           }
           
+          const parsedAccessControl = parseSiteAccessControlFromApi(rule)
+          setSavedAccessControl(parsedAccessControl)
           setFormData({
             domain: rule.domain || '',
             enabled: rule.enabled ?? true,
@@ -414,7 +417,7 @@ const ProxyEdit: React.FC = () => {
             // HTTP Host头部优化
             optimize_host_header: rule.optimize_host_header ?? false,
             // 访问控制字段
-            access_control: parseSiteAccessControlFromApi(rule),
+            access_control: parsedAccessControl,
             // 代理超时配置
             connect_timeout_sec: rule.connect_timeout_sec || 30,
             keep_alive_timeout_sec: rule.keep_alive_timeout_sec || 30,
@@ -1084,6 +1087,10 @@ const ProxyEdit: React.FC = () => {
                   value={formData.access_control}
                   onChange={(next) => handleInputChange('access_control', next)}
                   adminPrefix={adminPrefix}
+                  siteType="proxy"
+                  isExistingSite
+                  savedValue={savedAccessControl}
+                  onSaved={(saved) => setSavedAccessControl(saved)}
                 />
 
                 <Divider />

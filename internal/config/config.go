@@ -1847,6 +1847,29 @@ func diffConfig(current, defaultConfig *Config) (map[string]interface{}, error) 
 	return result, nil
 }
 
+// preserveExplicitFalseKeys 列出使用 *bool 表示“默认 true”或三态覆盖语义的 JSON 字段。
+// 这些字段带有 omitempty，nil 时不会出现在序列化结果中；只要出现 false 就是显式关闭，
+// 差异保存时绝不能当作零值清理。
+var preserveExplicitFalseKeys = map[string]struct{}{
+	"auth_require_username": {},
+	"auth_password_enabled": {},
+	"waf_enabled":           {},
+	"access_log_enabled":    {},
+	"error_log_enabled":     {},
+	"http2_enabled":         {},
+	"http3_enabled":         {},
+	"auto_renew":            {},
+}
+
+func isPreservedExplicitFalse(key string, val interface{}) bool {
+	b, ok := val.(bool)
+	if !ok || b {
+		return false
+	}
+	_, preserve := preserveExplicitFalseKeys[key]
+	return preserve
+}
+
 // diffMap 递归比较两个 map，将不同的字段添加到结果中
 func diffMap(current, defaultVal map[string]interface{}, result map[string]interface{}) {
 	for key, currentVal := range current {
@@ -1857,6 +1880,10 @@ func diffMap(current, defaultVal map[string]interface{}, result map[string]inter
 
 		defaultValForKey, exists := defaultVal[key]
 		if !exists {
+			if isPreservedExplicitFalse(key, currentVal) {
+				result[key] = false
+				continue
+			}
 			// 默认配置中没有这个键，检查当前值是否是零值
 			// 如果是零值，则不保留（因为默认值就是零值）
 			if !isZeroValue(currentVal) {
@@ -1899,6 +1926,10 @@ func cleanZeroValues(v interface{}) interface{} {
 	if m, ok := v.(map[string]interface{}); ok {
 		cleaned := make(map[string]interface{})
 		for key, val := range m {
+			if isPreservedExplicitFalse(key, val) {
+				cleaned[key] = false
+				continue
+			}
 			// 跳过零值字段
 			if isZeroValue(val) {
 				continue

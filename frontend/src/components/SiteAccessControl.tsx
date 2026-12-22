@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react'
+import React, { useState, useEffect, useCallback, useMemo } from 'react'
 import {
   Box,
   Heading,
@@ -9,6 +9,7 @@ import {
   FormHelperText,
   Input,
   Switch,
+  Checkbox,
   Button,
   Icon,
   Text,
@@ -31,6 +32,11 @@ import {
   FiCopy,
   FiRefreshCw,
   FiSmartphone,
+  FiUser,
+  FiLock,
+  FiUserCheck,
+  FiSave,
+  FiCheckCircle,
 } from 'react-icons/fi'
 import { buildApiPath } from '../contexts/ConfigContext'
 
@@ -49,6 +55,12 @@ export interface SiteAccessControlValue {
   auth_cookie_domain: string
 }
 
+type SiteAuthMode =
+  | 'username_password'
+  | 'password_only'
+  | 'username_webauthn'
+  | 'webauthn_only'
+
 interface SiteWebAuthnCredential {
   id: string
   domain: string
@@ -65,6 +77,10 @@ interface SiteAccessControlProps {
   onChange: (next: SiteAccessControlValue) => void
   adminPrefix: string
   title?: string
+  siteType?: 'proxy' | 'static' | 'php'
+  isExistingSite?: boolean
+  savedValue?: SiteAccessControlValue | null
+  onSaved?: (saved: SiteAccessControlValue) => void
 }
 
 export const defaultSiteAccessControl = (): SiteAccessControlValue => ({
@@ -141,16 +157,75 @@ export const validateSiteAccessControl = (value: SiteAccessControlValue): string
   return null
 }
 
+const deriveAuthMode = (value: SiteAccessControlValue): SiteAuthMode => {
+  if (value.auth_webauthn_enabled) {
+    return value.auth_require_username ? 'username_webauthn' : 'webauthn_only'
+  }
+  return value.auth_require_username ? 'username_password' : 'password_only'
+}
+
+const isSameAccessControl = (
+  a: SiteAccessControlValue,
+  b: SiteAccessControlValue,
+  fallbackDomain: string
+): boolean => {
+  const pa = buildSiteAccessControlPayload(a, fallbackDomain)
+  const pb = buildSiteAccessControlPayload(b, fallbackDomain)
+  return JSON.stringify(pa) === JSON.stringify(pb)
+}
+
+const AUTH_MODE_OPTIONS: Array<{
+  id: SiteAuthMode
+  title: string
+  description: string
+  badge: string
+  icon: React.ElementType
+}> = [
+  {
+    id: 'username_password',
+    title: '用户名 + 密码',
+    description: '传统账号密码认证，访客需输入用户名和密码',
+    badge: '密码',
+    icon: FiUser,
+  },
+  {
+    id: 'password_only',
+    title: '仅密码（免用户名）',
+    description: '无需输入用户名，填写访问密码即可放行',
+    badge: '密码',
+    icon: FiLock,
+  },
+  {
+    id: 'username_webauthn',
+    title: '用户名 + 指纹 / Passkey',
+    description: '输入用户名后使用已绑定的指纹、面容或安全密钥登录',
+    badge: '指纹',
+    icon: FiUserCheck,
+  },
+  {
+    id: 'webauthn_only',
+    title: '仅指纹 / Passkey（免用户名）',
+    description: '无需输入用户名，点击按钮即可本机指纹 / 面容一键登录',
+    badge: '指纹',
+    icon: FiSmartphone,
+  },
+]
+
 const SiteAccessControl: React.FC<SiteAccessControlProps> = ({
   domain,
   value,
   onChange,
   adminPrefix,
   title = '访问控制',
+  siteType,
+  isExistingSite = false,
+  savedValue,
+  onSaved,
 }) => {
   const toast = useToast()
   const [credentials, setCredentials] = useState<SiteWebAuthnCredential[]>([])
   const [loadingCreds, setLoadingCreds] = useState(false)
+  const [savingConfig, setSavingConfig] = useState(false)
   const [enrollUsername, setEnrollUsername] = useState('')
   const [enrollDeviceName, setEnrollDeviceName] = useState('')
   const [generatingToken, setGeneratingToken] = useState(false)
@@ -161,6 +236,12 @@ const SiteAccessControl: React.FC<SiteAccessControlProps> = ({
   } | null>(null)
 
   const trimmedDomain = domain.trim()
+  const activeMode = deriveAuthMode(value)
+
+  const hasUnsavedChanges = useMemo(() => {
+    if (!isExistingSite || !savedValue) return false
+    return !isSameAccessControl(value, savedValue, trimmedDomain)
+  }, [isExistingSite, savedValue, value, trimmedDomain])
 
   const loadCredentials = useCallback(async () => {
     if (!trimmedDomain || !value.auth_enabled || !value.auth_webauthn_enabled) {
@@ -207,6 +288,43 @@ const SiteAccessControl: React.FC<SiteAccessControlProps> = ({
     onChange({ ...value, [field]: nextVal })
   }
 
+  const handleSelectMode = (mode: SiteAuthMode) => {
+    switch (mode) {
+      case 'username_password':
+        onChange({
+          ...value,
+          auth_require_username: true,
+          auth_password_enabled: true,
+          auth_webauthn_enabled: false,
+        })
+        break
+      case 'password_only':
+        onChange({
+          ...value,
+          auth_require_username: false,
+          auth_password_enabled: true,
+          auth_webauthn_enabled: false,
+        })
+        break
+      case 'username_webauthn':
+        onChange({
+          ...value,
+          auth_require_username: true,
+          auth_password_enabled: false,
+          auth_webauthn_enabled: true,
+        })
+        break
+      case 'webauthn_only':
+        onChange({
+          ...value,
+          auth_require_username: false,
+          auth_password_enabled: false,
+          auth_webauthn_enabled: true,
+        })
+        break
+    }
+  }
+
   const handleUserChange = (index: number, field: keyof SiteAuthUser, val: string) => {
     const nextUsers = value.auth_users.map((u, i) =>
       i === index ? { ...u, [field]: val } : u
@@ -229,6 +347,66 @@ const SiteAccessControl: React.FC<SiteAccessControlProps> = ({
     })
   }
 
+  const saveAccessControlNow = async (silent = false): Promise<boolean> => {
+    if (!isExistingSite || !trimmedDomain) {
+      return false
+    }
+    const validationErr = validateSiteAccessControl(value)
+    if (validationErr) {
+      toast({
+        title: '访问控制配置错误',
+        description: validationErr,
+        status: 'error',
+        duration: 4000,
+        isClosable: true,
+      })
+      return false
+    }
+
+    setSavingConfig(true)
+    try {
+      const resp = await fetch(buildApiPath(adminPrefix, '/site-auth/config'), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          site_type: siteType || '',
+          domain: trimmedDomain,
+          ...buildSiteAccessControlPayload(value, trimmedDomain),
+        }),
+      })
+      const data = await resp.json()
+      if (!resp.ok || !data.success) {
+        throw new Error(data.error || '保存访问控制配置失败')
+      }
+      onSaved?.({
+        ...value,
+        auth_users: value.auth_users.map((u) => ({ ...u })),
+      })
+      if (!silent) {
+        toast({
+          title: '访问控制配置已保存',
+          description: '新认证方式已在目标站点立即生效',
+          status: 'success',
+          duration: 3000,
+          isClosable: true,
+        })
+      }
+      return true
+    } catch (err) {
+      toast({
+        title: '保存访问控制失败',
+        description: err instanceof Error ? err.message : '未知错误',
+        status: 'error',
+        duration: 4000,
+        isClosable: true,
+      })
+      return false
+    } finally {
+      setSavingConfig(false)
+    }
+  }
+
   const handleGenerateEnrollLink = async () => {
     if (!trimmedDomain) {
       toast({
@@ -243,7 +421,7 @@ const SiteAccessControl: React.FC<SiteAccessControlProps> = ({
     if (value.auth_require_username && !enrollUsername.trim()) {
       toast({
         title: '请输入用户名',
-        description: '当前开启了“需要用户名”，绑定指纹时需指定所属用户名',
+        description: '当前为“用户名 + 指纹”模式，绑定指纹时需指定所属用户名',
         status: 'warning',
         duration: 3000,
         isClosable: true,
@@ -252,7 +430,18 @@ const SiteAccessControl: React.FC<SiteAccessControlProps> = ({
     }
 
     setGeneratingToken(true)
+    let autoSaved = false
     try {
+      // 对于已存在的站点，如果当前访问控制设置尚未保存，先自动同步保存，
+      // 避免用户绑定完指纹点“前往站点首页”时仍看到旧的密码登录页。
+      if (isExistingSite && hasUnsavedChanges) {
+        const savedOk = await saveAccessControlNow(true)
+        if (!savedOk) {
+          return
+        }
+        autoSaved = true
+      }
+
       const resp = await fetch(
         buildApiPath(adminPrefix, '/site-auth/webauthn/enroll-token'),
         {
@@ -276,10 +465,10 @@ const SiteAccessControl: React.FC<SiteAccessControlProps> = ({
         username: data.username || '',
       })
       toast({
-        title: '已生成指纹绑定链接',
+        title: autoSaved ? '已保存指纹登录设置并生成绑定链接' : '已生成指纹绑定链接',
         description: '请点击“打开绑定页面”或复制链接到目标设备打开（10 分钟内有效）',
         status: 'success',
-        duration: 4000,
+        duration: 4500,
         isClosable: true,
       })
     } catch (err) {
@@ -355,11 +544,19 @@ const SiteAccessControl: React.FC<SiteAccessControlProps> = ({
 
   const getModeSummary = () => {
     const parts: string[] = []
-    if (value.auth_password_enabled) {
-      parts.push(value.auth_require_username ? '用户名 + 密码' : '仅密码（无需用户名）')
-    }
     if (value.auth_webauthn_enabled) {
-      parts.push(value.auth_require_username ? '用户名 + 指纹 / Passkey' : '仅指纹 / Passkey（无需用户名）')
+      parts.push(value.auth_require_username ? '用户名 + 指纹 / Passkey' : '仅指纹 / Passkey（免用户名）')
+    }
+    if (value.auth_password_enabled) {
+      parts.push(
+        value.auth_webauthn_enabled
+          ? value.auth_require_username
+            ? '备用：用户名 + 密码'
+            : '备用：仅密码'
+          : value.auth_require_username
+            ? '用户名 + 密码'
+            : '仅密码（免用户名）'
+      )
     }
     return parts
   }
@@ -377,7 +574,7 @@ const SiteAccessControl: React.FC<SiteAccessControlProps> = ({
           <Box>
             <FormLabel mb={0}>启用访问控制</FormLabel>
             <Text fontSize="sm" color="gray.500">
-              访问站点前需通过网页认证，支持密码、仅密码、用户名+指纹及免用户名指纹登录
+              访问站点前需通过网页认证，可按需选择密码或指纹 / Passkey 登录方式
             </Text>
           </Box>
           <Switch
@@ -386,82 +583,163 @@ const SiteAccessControl: React.FC<SiteAccessControlProps> = ({
           />
         </HStack>
 
+        {isExistingSite && hasUnsavedChanges && (
+          <Alert status="warning" borderRadius="md" py={2.5} justifyContent="space-between">
+            <HStack spacing={2}>
+              <AlertIcon />
+              <Text fontSize="sm">
+                访问控制设置已修改，尚未保存到服务器（点击右侧按钮或页面底部“保存”后生效）
+              </Text>
+            </HStack>
+            <Button
+              size="sm"
+              colorScheme="blue"
+              leftIcon={<Icon as={FiSave} />}
+              isLoading={savingConfig}
+              onClick={() => saveAccessControlNow(false)}
+              flexShrink={0}
+              ml={3}
+            >
+              立即保存访问控制
+            </Button>
+          </Alert>
+        )}
+
         {value.auth_enabled && (
           <VStack spacing={4} align="stretch" pl={{ base: 0, md: 2 }}>
-            {/* 认证方式开关 */}
+            {!isExistingSite && (
+              <Alert status="info" borderRadius="md" py={2}>
+                <AlertIcon />
+                <Text fontSize="sm">
+                  新建站点请先保存完整站点配置，访问控制和指纹登录才会在目标域名生效。
+                </Text>
+              </Alert>
+            )}
+
+            {/* 认证方式单选卡片 */}
             <Box p={4} borderWidth="1px" borderRadius="md" bg="gray.50">
               <VStack spacing={3} align="stretch">
                 <Flex justify="space-between" align="center" wrap="wrap" gap={2}>
-                  <Text fontWeight="semibold" fontSize="sm">
-                    认证方式设置
-                  </Text>
+                  <Box>
+                    <Text fontWeight="semibold" fontSize="sm">
+                      选择认证方式（四选一）
+                    </Text>
+                    <Text fontSize="xs" color="gray.500">
+                      每种认证方式独立成项，点击卡片直接切换
+                    </Text>
+                  </Box>
                   <HStack spacing={2} wrap="wrap">
-                    {modeSummary.length > 0 ? (
-                      modeSummary.map((label) => (
-                        <Badge key={label} colorScheme="blue" px={2} py={0.5} borderRadius="md">
-                          {label}
-                        </Badge>
-                      ))
-                    ) : (
-                      <Badge colorScheme="red" px={2} py={0.5} borderRadius="md">
-                        未选择认证方式
+                    {modeSummary.map((label) => (
+                      <Badge key={label} colorScheme="blue" px={2} py={0.5} borderRadius="md">
+                        {label}
                       </Badge>
-                    )}
+                    ))}
                   </HStack>
                 </Flex>
 
-                <SimpleGrid columns={{ base: 1, md: 3 }} spacing={4} pt={1}>
-                  <FormControl display="flex" alignItems="center" justifyContent="space-between">
-                    <Box pr={2}>
-                      <FormLabel mb={0} fontSize="sm">
-                        需要用户名
-                      </FormLabel>
-                      <Text fontSize="xs" color="gray.500">
-                        关闭后仅需密码或仅需指纹
-                      </Text>
-                    </Box>
-                    <Switch
-                      isChecked={value.auth_require_username}
-                      onChange={(e) => updateField('auth_require_username', e.target.checked)}
-                    />
-                  </FormControl>
-
-                  <FormControl display="flex" alignItems="center" justifyContent="space-between">
-                    <Box pr={2}>
-                      <FormLabel mb={0} fontSize="sm">
-                        密码登录
-                      </FormLabel>
-                      <Text fontSize="xs" color="gray.500">
-                        {value.auth_require_username ? '用户名 + 密码验证' : '输入密码即可放行'}
-                      </Text>
-                    </Box>
-                    <Switch
-                      isChecked={value.auth_password_enabled}
-                      onChange={(e) => updateField('auth_password_enabled', e.target.checked)}
-                    />
-                  </FormControl>
-
-                  <FormControl display="flex" alignItems="center" justifyContent="space-between">
-                    <Box pr={2}>
-                      <FormLabel mb={0} fontSize="sm">
-                        指纹 / Passkey 登录
-                      </FormLabel>
-                      <Text fontSize="xs" color="gray.500">
-                        Touch ID / Face ID / 安全密钥
-                      </Text>
-                    </Box>
-                    <Switch
-                      isChecked={value.auth_webauthn_enabled}
-                      onChange={(e) => updateField('auth_webauthn_enabled', e.target.checked)}
-                    />
-                  </FormControl>
+                <SimpleGrid columns={{ base: 1, md: 2 }} spacing={3} pt={1}>
+                  {AUTH_MODE_OPTIONS.map((opt) => {
+                    const selected = activeMode === opt.id
+                    return (
+                      <Box
+                        key={opt.id}
+                        role="radio"
+                        aria-checked={selected}
+                        tabIndex={0}
+                        cursor="pointer"
+                        p={3.5}
+                        borderWidth="2px"
+                        borderRadius="md"
+                        borderColor={selected ? 'blue.500' : 'gray.200'}
+                        bg={selected ? 'blue.50' : 'white'}
+                        _hover={{
+                          borderColor: selected ? 'blue.500' : 'blue.300',
+                          bg: selected ? 'blue.50' : 'gray.50',
+                        }}
+                        transition="all 0.15s"
+                        onClick={() => handleSelectMode(opt.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault()
+                            handleSelectMode(opt.id)
+                          }
+                        }}
+                      >
+                        <Flex align="flex-start" justify="space-between" gap={3}>
+                          <HStack align="flex-start" spacing={3}>
+                            <Box
+                              mt={0.5}
+                              p={1.5}
+                              borderRadius="md"
+                              bg={selected ? 'blue.500' : 'gray.100'}
+                              color={selected ? 'white' : 'gray.600'}
+                              flexShrink={0}
+                            >
+                              <Icon as={opt.icon} boxSize={4} display="block" />
+                            </Box>
+                            <Box>
+                              <HStack spacing={2} mb={0.5}>
+                                <Text fontWeight="semibold" fontSize="sm" color="gray.800">
+                                  {opt.title}
+                                </Text>
+                                <Badge
+                                  size="sm"
+                                  colorScheme={opt.badge === '指纹' ? 'purple' : 'gray'}
+                                  fontSize="10px"
+                                >
+                                  {opt.badge}
+                                </Badge>
+                              </HStack>
+                              <Text fontSize="xs" color="gray.600">
+                                {opt.description}
+                              </Text>
+                            </Box>
+                          </HStack>
+                          <Box mt={0.5} flexShrink={0}>
+                            {selected ? (
+                              <Icon as={FiCheckCircle} color="blue.500" boxSize={5} />
+                            ) : (
+                              <Box
+                                w={4}
+                                h={4}
+                                borderRadius="full"
+                                borderWidth="2px"
+                                borderColor="gray.300"
+                              />
+                            )}
+                          </Box>
+                        </Flex>
+                      </Box>
+                    )
+                  })}
                 </SimpleGrid>
 
-                {!value.auth_password_enabled && !value.auth_webauthn_enabled && (
-                  <Alert status="warning" borderRadius="md" py={2}>
-                    <AlertIcon />
-                    <Text fontSize="sm">请至少开启“密码登录”或“指纹 / Passkey 登录”中的一项</Text>
-                  </Alert>
+                {/* 指纹模式下可选开启密码作为备用方式 */}
+                {value.auth_webauthn_enabled && (
+                  <Box
+                    mt={1}
+                    px={3.5}
+                    py={2.5}
+                    borderWidth="1px"
+                    borderRadius="md"
+                    bg="white"
+                    borderColor="gray.200"
+                  >
+                    <Checkbox
+                      isChecked={value.auth_password_enabled}
+                      onChange={(e) => updateField('auth_password_enabled', e.target.checked)}
+                      colorScheme="blue"
+                    >
+                      <Text fontSize="sm" fontWeight="medium">
+                        同时保留密码登录作为备用方式
+                      </Text>
+                    </Checkbox>
+                    <Text fontSize="xs" color="gray.500" pl={6} mt={0.5}>
+                      默认仅使用指纹 / Passkey；勾选后登录页将同时显示
+                      {value.auth_require_username ? '“用户名 + 密码”' : '“访问密码”'}
+                      入口，方便不支持指纹的设备应急登录
+                    </Text>
+                  </Box>
                 )}
               </VStack>
             </Box>
@@ -474,7 +752,7 @@ const SiteAccessControl: React.FC<SiteAccessControlProps> = ({
                   <Text fontSize="sm">
                     {value.auth_require_username
                       ? '配置允许登录的用户名和密码'
-                      : '已开启免用户名模式：只需配置访问密码，访客输入任一密码即可访问'}
+                      : '当前为免用户名模式：只需配置访问密码，访客输入任一密码即可访问'}
                   </Text>
                 </Alert>
 
@@ -549,7 +827,8 @@ const SiteAccessControl: React.FC<SiteAccessControlProps> = ({
 
                   <Text fontSize="xs" color="gray.500">
                     由于浏览器 WebAuthn 安全规范，指纹凭证需在目标站点域名（https://{trimmedDomain || 'example.com'}）下完成绑定。
-                    点击下方按钮生成一次性绑定链接并在目标设备打开即可完成指纹 / 面容注册。
+                    点击下方按钮生成一次性绑定链接并在目标设备打开即可完成指纹 / 面容注册
+                    {isExistingSite ? '（生成链接时会自动保存当前访问控制设置）' : ''}。
                   </Text>
 
                   {/* 已绑定设备列表 */}
@@ -638,7 +917,7 @@ const SiteAccessControl: React.FC<SiteAccessControlProps> = ({
                       size="sm"
                       colorScheme="blue"
                       leftIcon={<Icon as={FiKey} />}
-                      isLoading={generatingToken}
+                      isLoading={generatingToken || savingConfig}
                       onClick={handleGenerateEnrollLink}
                       isDisabled={!trimmedDomain}
                     >

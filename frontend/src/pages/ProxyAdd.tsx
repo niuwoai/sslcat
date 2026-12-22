@@ -838,6 +838,8 @@ const ProxyAdd: React.FC = () => {
                 onChange={(next) => handleInputChange('access_control', next)}
                 adminPrefix={adminPrefix}
                 title="访问控制设置"
+                siteType="proxy"
+                isExistingSite={false}
               />
 
               {/* 代理超时配置 */}
