@@ -38,6 +38,9 @@ type staticSiteAPIResponse struct {
 	AuthPasswordEnabled *bool                        `json:"auth_password_enabled,omitempty"`
 	AuthWebAuthnEnabled bool                         `json:"auth_webauthn_enabled,omitempty"`
 	AuthSessionSliding  *bool                        `json:"auth_session_sliding,omitempty"`
+	AuthScope           string                       `json:"auth_scope,omitempty"`
+	AuthPublicPaths     []string                     `json:"auth_public_paths,omitempty"`
+	AuthProtectedPaths  []string                     `json:"auth_protected_paths,omitempty"`
 	PathPrefixes        []string                     `json:"path_prefixes,omitempty"`
 	PathExact           bool                         `json:"path_exact"`
 	PathPrefixRules     []config.PathPrefixRule      `json:"path_prefix_rules,omitempty"`
@@ -125,6 +128,9 @@ func newStaticSiteAPIResponse(site config.StaticSite) staticSiteAPIResponse {
 		AuthPasswordEnabled: site.AuthPasswordEnabled,
 		AuthWebAuthnEnabled: site.AuthWebAuthnEnabled,
 		AuthSessionSliding:  site.AuthSessionSliding,
+		AuthScope:           site.AuthScope,
+		AuthPublicPaths:     site.AuthPublicPaths,
+		AuthProtectedPaths:  site.AuthProtectedPaths,
 		PathPrefixes:        site.PathPrefixes,
 		PathExact:           site.PathExact,
 		PathPrefixRules:     site.PathPrefixRules,

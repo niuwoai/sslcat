@@ -97,6 +97,9 @@ func (s *Server) handleAPIProxyRulesPost(w http.ResponseWriter, r *http.Request)
 		AuthPasswordEnabled *bool                  `json:"auth_password_enabled,omitempty"`
 		AuthWebAuthnEnabled bool                   `json:"auth_webauthn_enabled,omitempty"`
 		AuthSessionSliding  *bool                  `json:"auth_session_sliding,omitempty"`
+		AuthScope           string                 `json:"auth_scope,omitempty"`
+		AuthPublicPaths     []string               `json:"auth_public_paths,omitempty"`
+		AuthProtectedPaths  []string               `json:"auth_protected_paths,omitempty"`
 
 		// 代理超时配置
 		ConnectTimeoutSec        int               `json:"connect_timeout_sec"`
@@ -135,6 +138,9 @@ func (s *Server) handleAPIProxyRulesPost(w http.ResponseWriter, r *http.Request)
 		AuthPasswordEnabled: req.AuthPasswordEnabled,
 		AuthWebAuthnEnabled: req.AuthWebAuthnEnabled,
 		AuthSessionSliding:  req.AuthSessionSliding,
+		AuthScope:           req.AuthScope,
+		AuthPublicPaths:     req.AuthPublicPaths,
+		AuthProtectedPaths:  req.AuthProtectedPaths,
 	}
 	if err := siteAuth.NormalizeAndValidate(); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
@@ -183,6 +189,9 @@ func (s *Server) handleAPIProxyRulesPost(w http.ResponseWriter, r *http.Request)
 		AuthPasswordEnabled: siteAuth.AuthPasswordEnabled,
 		AuthWebAuthnEnabled: siteAuth.AuthWebAuthnEnabled,
 		AuthSessionSliding:  siteAuth.AuthSessionSliding,
+		AuthScope:           siteAuth.AuthScope,
+		AuthPublicPaths:     siteAuth.AuthPublicPaths,
+		AuthProtectedPaths:  siteAuth.AuthProtectedPaths,
 
 		// 代理超时配置
 		ConnectTimeoutSec:        req.ConnectTimeoutSec,
@@ -359,6 +368,9 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 			AuthPasswordEnabled *bool                  `json:"auth_password_enabled,omitempty"`
 			AuthWebAuthnEnabled bool                   `json:"auth_webauthn_enabled,omitempty"`
 			AuthSessionSliding  *bool                  `json:"auth_session_sliding,omitempty"`
+			AuthScope           string                 `json:"auth_scope,omitempty"`
+			AuthPublicPaths     []string               `json:"auth_public_paths,omitempty"`
+			AuthProtectedPaths  []string               `json:"auth_protected_paths,omitempty"`
 
 			// 代理超时配置 / 自定义头
 			ConnectTimeoutSec        int               `json:"connect_timeout_sec"`
@@ -443,6 +455,9 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 			AuthPasswordEnabled: req.AuthPasswordEnabled,
 			AuthWebAuthnEnabled: req.AuthWebAuthnEnabled,
 			AuthSessionSliding:  req.AuthSessionSliding,
+			AuthScope:           req.AuthScope,
+			AuthPublicPaths:     req.AuthPublicPaths,
+			AuthProtectedPaths:  req.AuthProtectedPaths,
 		}
 		if err := siteAuth.NormalizeAndValidate(); err != nil {
 			w.Header().Set("Content-Type", "application/json")
@@ -539,6 +554,9 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 			AuthPasswordEnabled *bool                  `json:"auth_password_enabled,omitempty"`
 			AuthWebAuthnEnabled bool                   `json:"auth_webauthn_enabled,omitempty"`
 			AuthSessionSliding  *bool                  `json:"auth_session_sliding,omitempty"`
+			AuthScope           string                 `json:"auth_scope,omitempty"`
+			AuthPublicPaths     []string               `json:"auth_public_paths,omitempty"`
+			AuthProtectedPaths  []string               `json:"auth_protected_paths,omitempty"`
 
 			// 代理超时配置
 			ConnectTimeoutSec        int               `json:"connect_timeout_sec"`
@@ -627,6 +645,9 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 					AuthPasswordEnabled: req.AuthPasswordEnabled,
 					AuthWebAuthnEnabled: req.AuthWebAuthnEnabled,
 					AuthSessionSliding:  req.AuthSessionSliding,
+					AuthScope:           req.AuthScope,
+					AuthPublicPaths:     req.AuthPublicPaths,
+					AuthProtectedPaths:  req.AuthProtectedPaths,
 				}
 				if err := siteAuth.NormalizeAndValidate(); err != nil {
 					w.Header().Set("Content-Type", "application/json")

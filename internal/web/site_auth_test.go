@@ -733,3 +733,378 @@ func TestSiteAuthSlidingSessionRenewalAndFixedExpiry(t *testing.T) {
 		}
 	})
 }
+
+func TestSiteAuthPublicPaths(t *testing.T) {
+	t.Run("normalize and validate public paths", func(t *testing.T) {
+		got, err := config.NormalizeAuthPublicPaths([]string{
+			" /mcp ",
+			"/mcp/",
+			"/api/public/",
+			"=/health",
+			"=/",
+			"",
+			"/api/public",
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		want := []string{"/mcp", "/api/public", "=/health", "=/"}
+		if len(got) != len(want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("index %d: got %q, want %q", i, got[i], want[i])
+			}
+		}
+
+		invalidCases := []string{
+			"/",
+			"///",
+			"mcp",
+			"/mcp/../admin",
+			"/mcp/%2e%2e/admin",
+			"/mcp/%2fsecret",
+			"/mcp\\admin",
+			"/mcp?token=1",
+			"/mcp#frag",
+			"/__sslcat_auth",
+			"/__sslcat_auth/logout",
+			"=/__sslcat_auth/logout",
+		}
+		for _, bad := range invalidCases {
+			if _, err := config.NormalizeAuthPublicPath(bad); err == nil {
+				t.Errorf("expected error for invalid public path %q, got nil", bad)
+			}
+		}
+	})
+
+	t.Run("segment boundary, exact match, and traversal hardening", func(t *testing.T) {
+		mgr := NewProxyAuthManager(logrus.New())
+		authCfg := &config.SiteAuthConfig{
+			Domain:              "mem0.example.com",
+			AuthEnabled:         true,
+			AuthRequireUsername: config.BoolPtr(false),
+			AuthPasswordEnabled: config.BoolPtr(true),
+			AuthUsers:           []config.ProxyAuthUser{{Password: "secret"}},
+			AuthPublicPaths:     []string{"/mcp", "=/health"},
+		}
+		if err := authCfg.NormalizeAndValidate(); err != nil {
+			t.Fatalf("NormalizeAndValidate failed: %v", err)
+		}
+
+		allowed := []string{
+			"/mcp",
+			"/mcp/",
+			"/mcp/v1/tools",
+			"/mcp/foo%20bar",
+			"/health",
+		}
+		for _, target := range allowed {
+			req := httptest.NewRequest(http.MethodPost, "https://mem0.example.com"+target, nil)
+			rec := httptest.NewRecorder()
+			if !mgr.CheckAndRefreshSiteAuth(rec, req, authCfg) {
+				t.Errorf("expected public path %q to bypass auth", target)
+			}
+			if len(rec.Result().Cookies()) != 0 {
+				t.Errorf("public path %q should not set cookies", target)
+			}
+		}
+
+		blocked := []struct {
+			name       string
+			urlPath    string
+			rawPath    string
+			requestURI string
+		}{
+			{name: "root", urlPath: "/"},
+			{name: "admin", urlPath: "/admin"},
+			{name: "prefix boundary hyphen", urlPath: "/mcp-admin"},
+			{name: "prefix boundary underscore", urlPath: "/mcp_secret"},
+			{name: "exact rule subpath", urlPath: "/health/debug"},
+			{name: "dotdot traversal in path", urlPath: "/mcp/../admin"},
+			{name: "encoded dotdot in rawPath", urlPath: "/mcp/admin", rawPath: "/mcp/%2e%2e/admin"},
+			{name: "encoded slash in rawPath", urlPath: "/mcp/admin", rawPath: "/mcp%2fadmin"},
+			{name: "backslash in rawPath", urlPath: "/mcp/admin", rawPath: `/mcp\..\admin`},
+			{name: "dotdot in RequestURI", urlPath: "/mcp", requestURI: "/mcp/../admin"},
+			{name: "reserved auth path", urlPath: "/__sslcat_auth/logout"},
+		}
+		for _, tc := range blocked {
+			req := httptest.NewRequest(http.MethodGet, "https://mem0.example.com/", nil)
+			req.URL.Path = tc.urlPath
+			req.URL.RawPath = tc.rawPath
+			if tc.requestURI != "" {
+				req.RequestURI = tc.requestURI
+			} else if tc.rawPath != "" {
+				req.RequestURI = tc.rawPath
+			} else {
+				req.RequestURI = tc.urlPath
+			}
+			rec := httptest.NewRecorder()
+			if mgr.CheckAndRefreshSiteAuth(rec, req, authCfg) {
+				t.Errorf("case %q (%s) must NOT bypass auth", tc.name, tc.urlPath)
+			}
+		}
+	})
+
+	t.Run("exact root rule only allows homepage", func(t *testing.T) {
+		mgr := NewProxyAuthManager(logrus.New())
+		authCfg := &config.SiteAuthConfig{
+			Domain:              "home.example.com",
+			AuthEnabled:         true,
+			AuthRequireUsername: config.BoolPtr(false),
+			AuthPasswordEnabled: config.BoolPtr(true),
+			AuthUsers:           []config.ProxyAuthUser{{Password: "secret"}},
+			AuthPublicPaths:     []string{"=/"},
+		}
+		if err := authCfg.NormalizeAndValidate(); err != nil {
+			t.Fatalf("NormalizeAndValidate failed: %v", err)
+		}
+
+		reqRoot := httptest.NewRequest(http.MethodGet, "https://home.example.com/", nil)
+		if !mgr.CheckSiteAuth(reqRoot, authCfg) {
+			t.Fatal("expected =/ to allow /")
+		}
+		reqAdmin := httptest.NewRequest(http.MethodGet, "https://home.example.com/admin", nil)
+		if mgr.CheckSiteAuth(reqAdmin, authCfg) {
+			t.Fatal("expected =/ to block /admin")
+		}
+	})
+
+	t.Run("quick-save API persists auth_public_paths", func(t *testing.T) {
+		logger := logrus.New()
+		cfgPath := filepath.Join(t.TempDir(), "sslcat.conf")
+		cfg, err := config.Load(cfgPath)
+		if err != nil {
+			t.Fatalf("load initial config: %v", err)
+		}
+		cfg.Proxy.Rules = []config.ProxyRule{
+			{
+				Domain:      "mem0.example.com",
+				Target:      "127.0.0.1",
+				Port:        18765,
+				Enabled:     true,
+				AuthEnabled: true,
+			},
+		}
+		if err := cfg.Save(cfgPath); err != nil {
+			t.Fatalf("save initial config: %v", err)
+		}
+
+		srv := &Server{
+			config:           cfg,
+			log:              logrus.NewEntry(logger),
+			sessionManager:   &SessionManager{log: logger},
+			tokenStore:       security.NewTokenStore(filepath.Join(t.TempDir(), "tokens.json")),
+			proxyAuthManager: NewProxyAuthManager(logger),
+		}
+		tok, err := srv.tokenStore.Generate(security.TokenRoleWrite, "site-auth-public-paths")
+		if err != nil {
+			t.Fatalf("generate token: %v", err)
+		}
+
+		payload := map[string]interface{}{
+			"site_type":             "proxy",
+			"domain":                "mem0.example.com",
+			"auth_enabled":          true,
+			"auth_require_username": false,
+			"auth_password_enabled": true,
+			"auth_webauthn_enabled": false,
+			"auth_users":            []map[string]string{{"username": "", "password": "secret"}},
+			"auth_session_timeout":  3600,
+			"auth_session_sliding":  true,
+			"auth_public_paths":     []string{"/mcp/", "=/health"},
+		}
+		body, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPut, "/sslcat-panel/api/site-auth/config", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+tok.Token)
+		rec := httptest.NewRecorder()
+
+		srv.handleAPISiteAuthConfig(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		reloaded, err := config.Load(cfgPath)
+		if err != nil {
+			t.Fatalf("reload config failed: %v", err)
+		}
+		got := reloaded.Proxy.Rules[0].AuthPublicPaths
+		if len(got) != 2 || got[0] != "/mcp" || got[1] != "=/health" {
+			t.Fatalf("unexpected persisted auth_public_paths: %v", got)
+		}
+	})
+
+	t.Run("protect_paths scope protects only matching paths with fail-closed traversal guard", func(t *testing.T) {
+		mgr := NewProxyAuthManager(logrus.New())
+
+		// Empty protected paths must fail validation
+		emptyCfg := &config.SiteAuthConfig{
+			Domain:              "blog.example.com",
+			AuthEnabled:         true,
+			AuthRequireUsername: config.BoolPtr(false),
+			AuthPasswordEnabled: config.BoolPtr(true),
+			AuthUsers:           []config.ProxyAuthUser{{Password: "secret"}},
+			AuthScope:           config.SiteAuthScopeProtectPaths,
+		}
+		if err := emptyCfg.NormalizeAndValidate(); err == nil {
+			t.Fatal("expected error when protect_paths has empty auth_protected_paths")
+		}
+
+		// Bare "/" must fail validation in protect_paths mode
+		rootCfg := &config.SiteAuthConfig{
+			Domain:              "blog.example.com",
+			AuthEnabled:         true,
+			AuthRequireUsername: config.BoolPtr(false),
+			AuthPasswordEnabled: config.BoolPtr(true),
+			AuthUsers:           []config.ProxyAuthUser{{Password: "secret"}},
+			AuthScope:           config.SiteAuthScopeProtectPaths,
+			AuthProtectedPaths:  []string{"/"},
+		}
+		if err := rootCfg.NormalizeAndValidate(); err == nil {
+			t.Fatal("expected error when protect_paths includes bare /")
+		}
+
+		authCfg := &config.SiteAuthConfig{
+			Domain:              "blog.example.com",
+			AuthEnabled:         true,
+			AuthRequireUsername: config.BoolPtr(false),
+			AuthPasswordEnabled: config.BoolPtr(true),
+			AuthUsers:           []config.ProxyAuthUser{{Password: "secret"}},
+			AuthScope:           config.SiteAuthScopeProtectPaths,
+			AuthProtectedPaths:  []string{"/admin/", "=/metrics"},
+		}
+		if err := authCfg.NormalizeAndValidate(); err != nil {
+			t.Fatalf("NormalizeAndValidate failed: %v", err)
+		}
+
+		// Public by default
+		publicCases := []string{
+			"/",
+			"/posts/hello",
+			"/admin-public",
+			"/metrics/health",
+		}
+		for _, target := range publicCases {
+			req := httptest.NewRequest(http.MethodGet, "https://blog.example.com"+target, nil)
+			rec := httptest.NewRecorder()
+			if !mgr.CheckAndRefreshSiteAuth(rec, req, authCfg) {
+				t.Errorf("expected %q to be publicly accessible in protect_paths mode", target)
+			}
+		}
+
+		// Protected paths + traversal attacks MUST require auth
+		protectedCases := []struct {
+			name       string
+			urlPath    string
+			rawPath    string
+			requestURI string
+		}{
+			{name: "exact /admin", urlPath: "/admin"},
+			{name: "subpath /admin/users", urlPath: "/admin/users"},
+			{name: "exact =/metrics", urlPath: "/metrics"},
+			{name: "traversal /public/../admin", urlPath: "/public/../admin"},
+			{name: "encoded traversal /public/%2e%2e/admin", urlPath: "/public/admin", rawPath: "/public/%2e%2e/admin"},
+			{name: "encoded slash /%61dmin%2fusers", urlPath: "/admin/users", rawPath: "/admin%2fusers"},
+			{name: "raw RequestURI traversal", urlPath: "/public", requestURI: "/public/../admin"},
+		}
+		for _, tc := range protectedCases {
+			req := httptest.NewRequest(http.MethodGet, "https://blog.example.com/", nil)
+			req.URL.Path = tc.urlPath
+			req.URL.RawPath = tc.rawPath
+			if tc.requestURI != "" {
+				req.RequestURI = tc.requestURI
+			} else if tc.rawPath != "" {
+				req.RequestURI = tc.rawPath
+			} else {
+				req.RequestURI = tc.urlPath
+			}
+			rec := httptest.NewRecorder()
+			if mgr.CheckAndRefreshSiteAuth(rec, req, authCfg) {
+				t.Errorf("case %q (%s) must REQUIRE auth in protect_paths mode", tc.name, tc.urlPath)
+			}
+		}
+
+		// Valid session cookie unlocks protected path /admin/users
+		loginRec := httptest.NewRecorder()
+		loginReq := httptest.NewRequest(http.MethodPost, "https://blog.example.com/admin", nil)
+		mgr.CreateSiteSession(loginRec, loginReq, authCfg, "password_user")
+		cookie := loginRec.Result().Cookies()[0]
+
+		authedReq := httptest.NewRequest(http.MethodGet, "https://blog.example.com/admin/users", nil)
+		authedReq.AddCookie(cookie)
+		if !mgr.CheckSiteAuth(authedReq, authCfg) {
+			t.Fatal("expected valid session cookie to access protected path /admin/users")
+		}
+	})
+
+	t.Run("quick-save API persists protect_paths scope", func(t *testing.T) {
+		logger := logrus.New()
+		cfgPath := filepath.Join(t.TempDir(), "sslcat.conf")
+		cfg, err := config.Load(cfgPath)
+		if err != nil {
+			t.Fatalf("load initial config: %v", err)
+		}
+		cfg.Proxy.Rules = []config.ProxyRule{
+			{
+				Domain:      "blog.example.com",
+				Target:      "127.0.0.1",
+				Port:        8080,
+				Enabled:     true,
+				AuthEnabled: false,
+			},
+		}
+		if err := cfg.Save(cfgPath); err != nil {
+			t.Fatalf("save initial config: %v", err)
+		}
+
+		srv := &Server{
+			config:           cfg,
+			log:              logrus.NewEntry(logger),
+			sessionManager:   &SessionManager{log: logger},
+			tokenStore:       security.NewTokenStore(filepath.Join(t.TempDir(), "tokens.json")),
+			proxyAuthManager: NewProxyAuthManager(logger),
+		}
+		tok, err := srv.tokenStore.Generate(security.TokenRoleWrite, "site-auth-protect-paths")
+		if err != nil {
+			t.Fatalf("generate token: %v", err)
+		}
+
+		payload := map[string]interface{}{
+			"site_type":             "proxy",
+			"domain":                "blog.example.com",
+			"auth_enabled":          true,
+			"auth_require_username": false,
+			"auth_password_enabled": true,
+			"auth_webauthn_enabled": false,
+			"auth_users":            []map[string]string{{"username": "", "password": "secret"}},
+			"auth_session_timeout":  3600,
+			"auth_session_sliding":  true,
+			"auth_scope":            "protect_paths",
+			"auth_protected_paths":  []string{"/admin/", "=/metrics"},
+		}
+		body, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPut, "/sslcat-panel/api/site-auth/config", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+tok.Token)
+		rec := httptest.NewRecorder()
+
+		srv.handleAPISiteAuthConfig(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		reloaded, err := config.Load(cfgPath)
+		if err != nil {
+			t.Fatalf("reload config failed: %v", err)
+		}
+		rule := reloaded.Proxy.Rules[0]
+		if rule.AuthScope != config.SiteAuthScopeProtectPaths {
+			t.Fatalf("expected auth_scope=%q, got %q", config.SiteAuthScopeProtectPaths, rule.AuthScope)
+		}
+		if len(rule.AuthProtectedPaths) != 2 || rule.AuthProtectedPaths[0] != "/admin" || rule.AuthProtectedPaths[1] != "=/metrics" {
+			t.Fatalf("unexpected persisted auth_protected_paths: %v", rule.AuthProtectedPaths)
+		}
+	})
+}

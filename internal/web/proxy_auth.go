@@ -221,6 +221,9 @@ func (p *ProxyAuthManager) CheckAndRefreshSiteAuth(w http.ResponseWriter, r *htt
 	if authCfg == nil || !authCfg.AuthEnabled {
 		return true
 	}
+	if !authCfg.RequiresAuth(r) {
+		return true
+	}
 
 	normDomain := normalizeSiteDomain(authCfg.Domain)
 	cookie, err := r.Cookie(p.getSessionCookieName(normDomain))

@@ -217,6 +217,9 @@ type ProxyRule struct {
 	AuthPasswordEnabled *bool           `json:"auth_password_enabled,omitempty"` // 是否启用密码登录（nil 默认为 true）
 	AuthWebAuthnEnabled bool            `json:"auth_webauthn_enabled,omitempty"` // 是否启用指纹/Passkey登录
 	AuthSessionSliding  *bool           `json:"auth_session_sliding,omitempty"`  // 是否在有请求时自动顺延有效期（nil 默认为 true）
+	AuthScope           string          `json:"auth_scope,omitempty"`            // 访问控制范围：protect_all（默认）或 protect_paths
+	AuthPublicPaths     []string        `json:"auth_public_paths,omitempty"`     // protect_all 模式下的公开免认证路径白名单
+	AuthProtectedPaths  []string        `json:"auth_protected_paths,omitempty"`  // protect_paths 模式下的受保护路径列表
 
 	// 代理超时配置
 	ConnectTimeoutSec        int  `json:"connect_timeout_sec"`         // 连接超时（秒），默认30
@@ -659,6 +662,9 @@ type StaticSite struct {
 	AuthPasswordEnabled *bool           `json:"auth_password_enabled,omitempty"`
 	AuthWebAuthnEnabled bool            `json:"auth_webauthn_enabled,omitempty"`
 	AuthSessionSliding  *bool           `json:"auth_session_sliding,omitempty"`
+	AuthScope           string          `json:"auth_scope,omitempty"`
+	AuthPublicPaths     []string        `json:"auth_public_paths,omitempty"`
+	AuthProtectedPaths  []string        `json:"auth_protected_paths,omitempty"`
 
 	// 路径前缀匹配配置
 	PathPrefixes []string `json:"path_prefixes,omitempty"` // 路径前缀列表，如 ["/api/v1/", "/api/v2/"]
@@ -741,6 +747,9 @@ type PHPSite struct {
 	AuthPasswordEnabled *bool           `json:"auth_password_enabled,omitempty"`
 	AuthWebAuthnEnabled bool            `json:"auth_webauthn_enabled,omitempty"`
 	AuthSessionSliding  *bool           `json:"auth_session_sliding,omitempty"`
+	AuthScope           string          `json:"auth_scope,omitempty"`
+	AuthPublicPaths     []string        `json:"auth_public_paths,omitempty"`
+	AuthProtectedPaths  []string        `json:"auth_protected_paths,omitempty"`
 
 	// 路径前缀匹配配置
 	PathPrefixes []string `json:"path_prefixes,omitempty"` // 路径前缀列表，如 ["/api/v1/", "/api/v2/"]

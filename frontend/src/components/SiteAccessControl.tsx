@@ -41,6 +41,8 @@ import {
   FiSave,
   FiCheckCircle,
   FiClock,
+  FiUnlock,
+  FiSearch,
 } from 'react-icons/fi'
 import { buildApiPath } from '../contexts/ConfigContext'
 
@@ -107,6 +109,8 @@ export interface SiteAuthUser {
   password: string
 }
 
+export type SiteAuthScope = 'protect_all' | 'protect_paths'
+
 export interface SiteAccessControlValue {
   auth_enabled: boolean
   auth_require_username: boolean
@@ -116,6 +120,197 @@ export interface SiteAccessControlValue {
   auth_session_timeout: number
   auth_session_sliding: boolean
   auth_cookie_domain: string
+  auth_scope: SiteAuthScope
+  auth_public_paths: string[]
+  auth_protected_paths: string[]
+}
+
+const PUBLIC_PATH_PRESETS: Array<{ rule: string; label: string; hint: string }> = [
+  { rule: '/mcp', label: '/mcp', hint: 'MCP 接口' },
+  { rule: '=/health', label: '=/health', hint: '健康检查' },
+  { rule: '/api/public', label: '/api/public', hint: '公开 API' },
+  { rule: '/webhook', label: '/webhook', hint: 'Webhook 回调' },
+  { rule: '/.well-known', label: '/.well-known', hint: '验证文件' },
+  { rule: '=/favicon.ico', label: '=/favicon.ico', hint: '网站图标' },
+]
+
+const PROTECTED_PATH_PRESETS: Array<{ rule: string; label: string; hint: string }> = [
+  { rule: '/admin', label: '/admin', hint: '管理后台' },
+  { rule: '/dashboard', label: '/dashboard', hint: '控制台' },
+  { rule: '/manage', label: '/manage', hint: '管理端' },
+  { rule: '/api/admin', label: '/api/admin', hint: '管理 API' },
+  { rule: '/metrics', label: '/metrics', hint: '监控指标' },
+  { rule: '=/debug', label: '=/debug', hint: '调试接口' },
+]
+
+const RESERVED_AUTH_PREFIX = '/__sslcat_auth'
+
+const cleanUriPath = (input: string): string => {
+  let cleaned = input.replace(/\/+/g, '/')
+  if (!cleaned.startsWith('/')) cleaned = '/' + cleaned
+  if (cleaned.length > 1 && cleaned.endsWith('/')) {
+    cleaned = cleaned.replace(/\/+$/, '') || '/'
+  }
+  return cleaned
+}
+
+const normalizeAuthPathRule = (
+  raw: string,
+  scope: SiteAuthScope = 'protect_all'
+): { normalized: string | null; error: string | null } => {
+  const s = raw.trim()
+  if (!s) return { normalized: null, error: null }
+  if (s.length > 512) {
+    return { normalized: null, error: '单条路径不能超过 512 个字符' }
+  }
+  const exact = s.startsWith('=')
+  let p = exact ? s.slice(1).trim() : s
+  if (!p.startsWith('/')) {
+    return {
+      normalized: null,
+      error: `路径必须以 / 开头（精确匹配请使用 =/path）: ${s}`,
+    }
+  }
+  if (/[\s?#\\]/.test(p) || /[\x00-\x1f\x7f]/.test(p)) {
+    return {
+      normalized: null,
+      error: `路径不能包含空格、查询参数(?)、锚点(#)、反斜杠或控制字符: ${s}`,
+    }
+  }
+  const lower = p.toLowerCase()
+  if (
+    lower.includes('..') ||
+    lower.includes('%2e') ||
+    lower.includes('%2f') ||
+    lower.includes('%5c') ||
+    lower.includes('%00')
+  ) {
+    return {
+      normalized: null,
+      error: `路径不能包含路径穿越(..)或编码分隔符: ${s}`,
+    }
+  }
+  const cleaned = cleanUriPath(p)
+  if (
+    cleaned === RESERVED_AUTH_PREFIX ||
+    cleaned.startsWith(RESERVED_AUTH_PREFIX + '/')
+  ) {
+    return {
+      normalized: null,
+      error: `不允许将内置认证路径 ${RESERVED_AUTH_PREFIX} 加入路径规则`,
+    }
+  }
+  if (!exact && cleaned === '/') {
+    return {
+      normalized: null,
+      error:
+        scope === 'protect_paths'
+          ? '保护整个站点请直接选择「全站保护」模式；如仅保护首页请使用 =/'
+          : '不允许将 / 设为公开前缀（会导致整站免认证）；若仅放行首页请使用 =/，或直接关闭访问控制',
+    }
+  }
+  return { normalized: exact ? `=${cleaned}` : cleaned, error: null }
+}
+
+const evaluatePathRuleTest = (
+  rawInput: string,
+  scope: SiteAuthScope,
+  rules: string[]
+): {
+  status: 'empty' | 'public' | 'protected' | 'unsafe'
+  matchedRule?: string
+  reason: string
+} => {
+  const raw = rawInput.trim()
+  if (!raw) return { status: 'empty', reason: '' }
+  const pathOnly = raw.split('?')[0].split('#')[0]
+  if (!pathOnly.startsWith('/')) {
+    return { status: 'protected', reason: '请输入以 / 开头的请求路径' }
+  }
+  const lower = pathOnly.toLowerCase()
+  const hasDotDotSeg = pathOnly.split('/').includes('..')
+  if (
+    hasDotDotSeg ||
+    pathOnly.includes('\\') ||
+    pathOnly.includes('\0') ||
+    lower.includes('%2e') ||
+    lower.includes('%2f') ||
+    lower.includes('%5c') ||
+    lower.includes('%00')
+  ) {
+    return {
+      status: 'unsafe',
+      reason: '检测到路径穿越或编码分隔符，安全策略一律强制要求登录（Fail-Closed）',
+    }
+  }
+  const cleaned = cleanUriPath(pathOnly)
+  if (
+    cleaned === RESERVED_AUTH_PREFIX ||
+    cleaned.startsWith(RESERVED_AUTH_PREFIX + '/')
+  ) {
+    return {
+      status: 'protected',
+      reason: '内置认证路径不参与路径白名单匹配',
+    }
+  }
+
+  let matchedRule: string | undefined
+  let matchedMode: 'exact' | 'prefix' | undefined
+  for (const r of rules) {
+    const { normalized } = normalizeAuthPathRule(r, scope)
+    if (!normalized) continue
+    if (normalized.startsWith('=')) {
+      if (cleaned === normalized.slice(1)) {
+        matchedRule = normalized
+        matchedMode = 'exact'
+        break
+      }
+    } else if (cleaned === normalized || cleaned.startsWith(normalized + '/')) {
+      matchedRule = normalized
+      matchedMode = 'prefix'
+      break
+    }
+  }
+
+  if (scope === 'protect_paths') {
+    if (rules.length === 0) {
+      return {
+        status: 'protected',
+        reason: '尚未配置受保护路径，默认按安全兜底要求登录',
+      }
+    }
+    if (matchedRule) {
+      return {
+        status: 'protected',
+        matchedRule,
+        reason: `${matchedMode === 'exact' ? '精确' : '按路径段前缀'}命中受保护规则 ${matchedRule}，访客必须通过 SSLcat 登录认证`,
+      }
+    }
+    return {
+      status: 'public',
+      reason: '未命中受保护路径，按「默认公开」策略直接放行',
+    }
+  }
+
+  if (matchedRule) {
+    return {
+      status: 'public',
+      matchedRule,
+      reason: `${matchedMode === 'exact' ? '精确' : '按路径段前缀'}命中公开规则 ${matchedRule}，将跳过 SSLcat 登录页直接放行`,
+    }
+  }
+  return {
+    status: 'protected',
+    reason: '未命中公开例外路径，按「全站保护」策略需通过 SSLcat 认证',
+  }
+}
+
+const describeAuthPathRule = (rule: string): string => {
+  if (rule.startsWith('=')) {
+    const exactPath = rule.slice(1)
+    return `仅精确匹配 ${exactPath}（不含子路径）`
+  }
+  return `匹配 ${rule} 及 ${rule}/*（不匹配 ${rule}-xxx）`
 }
 
 type SiteAuthMode =
@@ -155,6 +350,9 @@ export const defaultSiteAccessControl = (): SiteAccessControlValue => ({
   auth_session_timeout: DEFAULT_AUTH_SESSION_TIMEOUT,
   auth_session_sliding: true,
   auth_cookie_domain: '',
+  auth_scope: 'protect_all',
+  auth_public_paths: [],
+  auth_protected_paths: [],
 })
 
 export const parseSiteAccessControlFromApi = (item: any): SiteAccessControlValue => {
@@ -166,6 +364,17 @@ export const parseSiteAccessControlFromApi = (item: any): SiteAccessControlValue
         }))
       : [{ username: '', password: '' }]
 
+  const authScope: SiteAuthScope =
+    item?.auth_scope === 'protect_paths' ? 'protect_paths' : 'protect_all'
+
+  const authPublicPaths: string[] = Array.isArray(item?.auth_public_paths)
+    ? item.auth_public_paths.filter((p: any) => typeof p === 'string' && p.trim() !== '')
+    : []
+
+  const authProtectedPaths: string[] = Array.isArray(item?.auth_protected_paths)
+    ? item.auth_protected_paths.filter((p: any) => typeof p === 'string' && p.trim() !== '')
+    : []
+
   return {
     auth_enabled: item?.auth_enabled ?? false,
     auth_require_username: item?.auth_require_username ?? true,
@@ -175,6 +384,9 @@ export const parseSiteAccessControlFromApi = (item: any): SiteAccessControlValue
     auth_session_timeout: item?.auth_session_timeout || DEFAULT_AUTH_SESSION_TIMEOUT,
     auth_session_sliding: item?.auth_session_sliding ?? true,
     auth_cookie_domain: item?.auth_cookie_domain || '',
+    auth_scope: authScope,
+    auth_public_paths: authPublicPaths,
+    auth_protected_paths: authProtectedPaths,
   }
 }
 
@@ -191,6 +403,22 @@ export const buildSiteAccessControlPayload = (
         .filter((u) => (value.auth_require_username ? u.username && u.password : Boolean(u.password)))
     : []
 
+  const scope: SiteAuthScope =
+    value.auth_scope === 'protect_paths' ? 'protect_paths' : 'protect_all'
+
+  const dedupPaths = (list: string[], s: SiteAuthScope): string[] => {
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const raw of list || []) {
+      const { normalized } = normalizeAuthPathRule(raw, s)
+      if (normalized && !seen.has(normalized)) {
+        seen.add(normalized)
+        out.push(normalized)
+      }
+    }
+    return out
+  }
+
   return {
     auth_enabled: value.auth_enabled,
     auth_require_username: value.auth_require_username,
@@ -200,6 +428,10 @@ export const buildSiteAccessControlPayload = (
     auth_session_timeout: value.auth_session_timeout || DEFAULT_AUTH_SESSION_TIMEOUT,
     auth_session_sliding: value.auth_session_sliding,
     auth_cookie_domain: value.auth_cookie_domain.trim() || fallbackDomain.trim(),
+    auth_scope: scope,
+    auth_public_paths: scope === 'protect_all' ? dedupPaths(value.auth_public_paths, 'protect_all') : [],
+    auth_protected_paths:
+      scope === 'protect_paths' ? dedupPaths(value.auth_protected_paths, 'protect_paths') : [],
   }
 }
 
@@ -228,6 +460,21 @@ export const validateSiteAccessControl = (value: SiteAccessControlValue): string
   }
   if (value.auth_session_timeout > MAX_AUTH_SESSION_TIMEOUT) {
     return '登录有效期不能超过 365 天'
+  }
+  const scope: SiteAuthScope =
+    value.auth_scope === 'protect_paths' ? 'protect_paths' : 'protect_all'
+  const activeList =
+    scope === 'protect_paths'
+      ? value.auth_protected_paths || []
+      : value.auth_public_paths || []
+  if (scope === 'protect_paths' && activeList.length === 0) {
+    return '已选择「仅保护指定路径」模式，请至少添加一条需要保护的路径'
+  }
+  for (const raw of activeList) {
+    const { error } = normalizeAuthPathRule(raw, scope)
+    if (error) {
+      return error
+    }
   }
   return null
 }
@@ -309,6 +556,10 @@ const SiteAccessControl: React.FC<SiteAccessControlProps> = ({
     expires_at: string
     username: string
   } | null>(null)
+  const [publicPathInput, setPublicPathInput] = useState('')
+  const [publicPathMode, setPublicPathMode] = useState<'prefix' | 'exact'>('prefix')
+  const [publicPathError, setPublicPathError] = useState<string | null>(null)
+  const [testPathInput, setTestPathInput] = useState('')
 
   const initialDuration = decomposeDuration(value.auth_session_timeout)
   const [durationUnit, setDurationUnit] = useState<DurationUnit>(initialDuration.unit)
@@ -484,6 +735,109 @@ const SiteAccessControl: React.FC<SiteAccessControlProps> = ({
     })
   }
 
+  const activeScope: SiteAuthScope =
+    value.auth_scope === 'protect_paths' ? 'protect_paths' : 'protect_all'
+  const isProtectPathsMode = activeScope === 'protect_paths'
+  const activePathField: 'auth_public_paths' | 'auth_protected_paths' = isProtectPathsMode
+    ? 'auth_protected_paths'
+    : 'auth_public_paths'
+  const activePathRules = (isProtectPathsMode
+    ? value.auth_protected_paths
+    : value.auth_public_paths) || []
+  const activePathPresets = isProtectPathsMode ? PROTECTED_PATH_PRESETS : PUBLIC_PATH_PRESETS
+
+  const handleSelectAuthScope = (nextScope: SiteAuthScope) => {
+    setPublicPathError(null)
+    updateField('auth_scope', nextScope)
+  }
+
+  const handleAddPathRule = () => {
+    const raw = publicPathInput.trim()
+    if (!raw) return
+    const items = raw
+      .split(/[\n,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    const next = [...activePathRules]
+    let addedCount = 0
+
+    for (let item of items) {
+      let candidate = item
+      if (!candidate.startsWith('=') && !candidate.startsWith('/')) {
+        candidate = '/' + candidate
+      }
+      if (publicPathMode === 'exact' && !candidate.startsWith('=')) {
+        candidate = '=' + candidate
+      }
+      const { normalized, error } = normalizeAuthPathRule(candidate, activeScope)
+      if (error) {
+        setPublicPathError(error)
+        return
+      }
+      if (normalized && !next.includes(normalized)) {
+        next.push(normalized)
+        addedCount++
+      }
+    }
+
+    setPublicPathError(null)
+    setPublicPathInput('')
+    if (addedCount > 0) {
+      updateField(activePathField, next)
+    } else {
+      toast({
+        title: '路径已在规则列表中',
+        status: 'info',
+        duration: 2000,
+        isClosable: true,
+      })
+    }
+  }
+
+  const handleTogglePresetPathRule = (rule: string) => {
+    setPublicPathError(null)
+    if (activePathRules.includes(rule)) {
+      updateField(
+        activePathField,
+        activePathRules.filter((p) => p !== rule)
+      )
+    } else {
+      updateField(activePathField, [...activePathRules, rule])
+    }
+  }
+
+  const handleRemovePathRule = (rule: string) => {
+    updateField(
+      activePathField,
+      activePathRules.filter((p) => p !== rule)
+    )
+  }
+
+  const handleTogglePathRuleExact = (rule: string) => {
+    const isExact = rule.startsWith('=')
+    const nextRule = isExact ? rule.slice(1) : `=${rule}`
+    const { normalized, error } = normalizeAuthPathRule(nextRule, activeScope)
+    if (error || !normalized) {
+      toast({
+        title: '无法切换匹配模式',
+        description: error || '规则无效',
+        status: 'warning',
+        duration: 3000,
+        isClosable: true,
+      })
+      return
+    }
+    const next = activePathRules
+      .map((p) => (p === rule ? normalized : p))
+      .filter((p, idx, arr) => arr.indexOf(p) === idx)
+    updateField(activePathField, next)
+  }
+
+  const pathTestResult = useMemo(
+    () => evaluatePathRuleTest(testPathInput, activeScope, activePathRules),
+    [testPathInput, activeScope, activePathRules]
+  )
+
   const saveAccessControlNow = async (silent = false): Promise<boolean> => {
     if (!isExistingSite || !trimmedDomain) {
       return false
@@ -519,6 +873,8 @@ const SiteAccessControl: React.FC<SiteAccessControlProps> = ({
       onSaved?.({
         ...value,
         auth_users: value.auth_users.map((u) => ({ ...u })),
+        auth_public_paths: [...(value.auth_public_paths || [])],
+        auth_protected_paths: [...(value.auth_protected_paths || [])],
       })
       if (!silent) {
         toast({
@@ -1208,6 +1564,335 @@ const SiteAccessControl: React.FC<SiteAccessControlProps> = ({
                     />
                   </HStack>
                 </Box>
+              </VStack>
+            </Box>
+
+            {/* 保护范围与路径规则（支持全站保护+公开例外 / 默认公开+按路径保护） */}
+            <Box p={4} borderWidth="1px" borderRadius="md" bg="gray.50">
+              <VStack spacing={4} align="stretch">
+                <Flex justify="space-between" align="center" wrap="wrap" gap={2}>
+                  <HStack spacing={2}>
+                    <Icon
+                      as={isProtectPathsMode ? FiLock : FiUnlock}
+                      color={isProtectPathsMode ? 'blue.500' : 'teal.500'}
+                    />
+                    <Text fontWeight="semibold" fontSize="sm">
+                      保护范围与路径规则（URI 级别控制）
+                    </Text>
+                  </HStack>
+                  <Badge
+                    colorScheme={
+                      isProtectPathsMode
+                        ? activePathRules.length > 0
+                          ? 'blue'
+                          : 'orange'
+                        : activePathRules.length > 0
+                          ? 'teal'
+                          : 'gray'
+                    }
+                    px={2}
+                    py={0.5}
+                    borderRadius="md"
+                  >
+                    {isProtectPathsMode
+                      ? activePathRules.length > 0
+                        ? `默认公开 · 保护 ${activePathRules.length} 条路径`
+                        : '默认公开 · 请添加受保护路径'
+                      : activePathRules.length > 0
+                        ? `全站保护 · 放行 ${activePathRules.length} 条路径`
+                        : '整站受保护'}
+                  </Badge>
+                </Flex>
+
+                {/* 保护范围二选一 */}
+                <SimpleGrid columns={{ base: 1, md: 2 }} spacing={3}>
+                  <Box
+                    p={3}
+                    borderWidth="2px"
+                    borderRadius="md"
+                    cursor="pointer"
+                    bg={!isProtectPathsMode ? 'teal.50' : 'white'}
+                    borderColor={!isProtectPathsMode ? 'teal.500' : 'gray.200'}
+                    transition="all 0.15s"
+                    onClick={() => handleSelectAuthScope('protect_all')}
+                  >
+                    <HStack justify="space-between" mb={1}>
+                      <HStack spacing={2}>
+                        <Icon as={FiShield} color={!isProtectPathsMode ? 'teal.600' : 'gray.500'} />
+                        <Text fontWeight="semibold" fontSize="sm">
+                          全站保护，排除公开路径
+                        </Text>
+                      </HStack>
+                      <Badge colorScheme={!isProtectPathsMode ? 'teal' : 'gray'} fontSize="xs">
+                        默认
+                      </Badge>
+                    </HStack>
+                    <Text fontSize="xs" color="gray.600">
+                      默认整站需登录认证，仅放行下方白名单中的少数公开接口（如 /mcp、=/health）。
+                    </Text>
+                  </Box>
+
+                  <Box
+                    p={3}
+                    borderWidth="2px"
+                    borderRadius="md"
+                    cursor="pointer"
+                    bg={isProtectPathsMode ? 'blue.50' : 'white'}
+                    borderColor={isProtectPathsMode ? 'blue.500' : 'gray.200'}
+                    transition="all 0.15s"
+                    onClick={() => handleSelectAuthScope('protect_paths')}
+                  >
+                    <HStack justify="space-between" mb={1}>
+                      <HStack spacing={2}>
+                        <Icon as={FiLock} color={isProtectPathsMode ? 'blue.600' : 'gray.500'} />
+                        <Text fontWeight="semibold" fontSize="sm">
+                          全站公开，仅保护指定路径
+                        </Text>
+                      </HStack>
+                      <Badge colorScheme={isProtectPathsMode ? 'blue' : 'gray'} fontSize="xs">
+                        按路径保护
+                      </Badge>
+                    </HStack>
+                    <Text fontSize="xs" color="gray.600">
+                      站点默认匿名公开，仅对下方指定的后台或敏感路径（如 /admin、/dashboard）强制登录。
+                    </Text>
+                  </Box>
+                </SimpleGrid>
+
+                <Text fontSize="xs" color="gray.600">
+                  {isProtectPathsMode ? (
+                    <>
+                      命中以下规则的请求需先通过 SSLcat 登录认证，其余路径直接公开访问。前缀模式按路径段匹配，例如{' '}
+                      <Code fontSize="xs">/admin</Code> 会保护 <Code fontSize="xs">/admin</Code> 和{' '}
+                      <Code fontSize="xs">/admin/*</Code>，不影响 <Code fontSize="xs">/admin-public</Code>；以{' '}
+                      <Code fontSize="xs">=</Code> 开头表示仅精确匹配。
+                    </>
+                  ) : (
+                    <>
+                      放行指定 URI 前缀或精确路径，使其跳过 SSLcat 网页登录页直接透传给后端（适用于 MCP 接口、Webhook、健康检查等无头调用场景）。
+                      前缀模式按路径段匹配，例如 <Code fontSize="xs">/mcp</Code> 会放行{' '}
+                      <Code fontSize="xs">/mcp</Code> 和 <Code fontSize="xs">/mcp/*</Code>，但不会误放行{' '}
+                      <Code fontSize="xs">/mcp-admin</Code>；以 <Code fontSize="xs">=</Code> 开头表示仅精确匹配。
+                    </>
+                  )}
+                </Text>
+
+                {/* 常用路径一键添加 */}
+                <FormControl>
+                  <FormLabel fontSize="xs" color="gray.600" mb={1.5}>
+                    {isProtectPathsMode
+                      ? '常用受保护路径一键添加（点击添加或取消）'
+                      : '常用公开路径一键放行（点击添加或取消）'}
+                  </FormLabel>
+                  <Wrap spacing={2}>
+                    {activePathPresets.map((preset) => {
+                      const active = activePathRules.includes(preset.rule)
+                      return (
+                        <WrapItem key={preset.rule}>
+                          <Button
+                            size="xs"
+                            variant={active ? 'solid' : 'outline'}
+                            colorScheme={
+                              active ? (isProtectPathsMode ? 'blue' : 'teal') : 'gray'
+                            }
+                            bg={active ? undefined : 'white'}
+                            onClick={() => handleTogglePresetPathRule(preset.rule)}
+                          >
+                            {preset.label} · {preset.hint}
+                          </Button>
+                        </WrapItem>
+                      )
+                    })}
+                  </Wrap>
+                </FormControl>
+
+                {/* 自定义路径输入 */}
+                <FormControl isInvalid={Boolean(publicPathError)}>
+                  <FormLabel fontSize="xs" color="gray.600" mb={1.5}>
+                    {isProtectPathsMode
+                      ? '添加需要保护的路径（支持逗号或换行批量粘贴）'
+                      : '添加自定义公开路径（支持逗号或换行批量粘贴）'}
+                  </FormLabel>
+                  <HStack spacing={2} align="stretch">
+                    <Select
+                      size="sm"
+                      bg="white"
+                      w="130px"
+                      flexShrink={0}
+                      value={publicPathMode}
+                      onChange={(e) =>
+                        setPublicPathMode(e.target.value as 'prefix' | 'exact')
+                      }
+                    >
+                      <option value="prefix">前缀匹配</option>
+                      <option value="exact">精确匹配 (=)</option>
+                    </Select>
+                    <Input
+                      size="sm"
+                      bg="white"
+                      value={publicPathInput}
+                      onChange={(e) => {
+                        setPublicPathInput(e.target.value)
+                        if (publicPathError) setPublicPathError(null)
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          handleAddPathRule()
+                        }
+                      }}
+                      placeholder={
+                        isProtectPathsMode
+                          ? publicPathMode === 'exact'
+                            ? '例如: /debug 或 /'
+                            : '例如: /admin 或 /api/admin'
+                          : publicPathMode === 'exact'
+                            ? '例如: /health 或 /robots.txt'
+                            : '例如: /mcp 或 /api/public'
+                      }
+                    />
+                    <Button
+                      size="sm"
+                      colorScheme={isProtectPathsMode ? 'blue' : 'teal'}
+                      leftIcon={<Icon as={FiPlus} />}
+                      flexShrink={0}
+                      onClick={handleAddPathRule}
+                      isDisabled={!publicPathInput.trim()}
+                    >
+                      添加
+                    </Button>
+                  </HStack>
+                  {publicPathError && (
+                    <Text fontSize="xs" color="red.500" mt={1}>
+                      {publicPathError}
+                    </Text>
+                  )}
+                </FormControl>
+
+                {/* 已添加路径列表 */}
+                {activePathRules.length > 0 ? (
+                  <VStack spacing={2} align="stretch">
+                    {activePathRules.map((rule) => {
+                      const isExact = rule.startsWith('=')
+                      return (
+                        <Flex
+                          key={rule}
+                          px={3}
+                          py={2}
+                          bg="white"
+                          borderWidth="1px"
+                          borderColor="gray.200"
+                          borderRadius="md"
+                          justify="space-between"
+                          align="center"
+                          gap={2}
+                          wrap="wrap"
+                        >
+                          <HStack spacing={2} wrap="wrap">
+                            <Badge
+                              colorScheme={
+                                isExact
+                                  ? 'purple'
+                                  : isProtectPathsMode
+                                    ? 'blue'
+                                    : 'teal'
+                              }
+                              cursor="pointer"
+                              title="点击切换前缀 / 精确匹配"
+                              onClick={() => handleTogglePathRuleExact(rule)}
+                            >
+                              {isExact ? '精确' : '前缀'}
+                            </Badge>
+                            <Code fontSize="xs" fontWeight="semibold">
+                              {rule}
+                            </Code>
+                            <Text fontSize="xs" color="gray.500">
+                              {describeAuthPathRule(rule)}
+                            </Text>
+                          </HStack>
+                          <IconButton
+                            aria-label={`删除路径规则 ${rule}`}
+                            icon={<Icon as={FiTrash2} />}
+                            size="xs"
+                            colorScheme="red"
+                            variant="ghost"
+                            onClick={() => handleRemovePathRule(rule)}
+                          />
+                        </Flex>
+                      )
+                    })}
+                  </VStack>
+                ) : (
+                  isProtectPathsMode && (
+                    <Alert status="warning" borderRadius="md" py={2}>
+                      <AlertIcon />
+                      <Text fontSize="xs">
+                        已选择「全站公开，仅保护指定路径」模式，请至少添加 1 条需要保护的路径（例如 <Code fontSize="xs">/admin</Code>），否则无法保存。
+                      </Text>
+                    </Alert>
+                  )
+                )}
+
+                {/* 实时路径匹配测试器 */}
+                <Box p={3} bg="white" borderWidth="1px" borderRadius="md" borderColor="gray.200">
+                  <VStack spacing={2} align="stretch">
+                    <HStack spacing={1.5}>
+                      <Icon as={FiSearch} color="gray.500" boxSize={3.5} />
+                      <Text fontSize="xs" fontWeight="medium" color="gray.700">
+                        实时路径匹配测试
+                      </Text>
+                    </HStack>
+                    <Input
+                      size="sm"
+                      value={testPathInput}
+                      onChange={(e) => setTestPathInput(e.target.value)}
+                      placeholder={
+                        isProtectPathsMode
+                          ? '输入待测路径即时验证，例如 /admin/users、/posts/1、/public/../admin'
+                          : '输入待测路径即时验证，例如 /mcp/v1、/mcp-admin、/mcp/../secret'
+                      }
+                    />
+                    {pathTestResult.status !== 'empty' && (
+                      <HStack spacing={2} align="center" wrap="wrap">
+                        <Badge
+                          colorScheme={
+                            pathTestResult.status === 'public'
+                              ? 'green'
+                              : pathTestResult.status === 'unsafe'
+                                ? 'red'
+                                : 'blue'
+                          }
+                        >
+                          {pathTestResult.status === 'public'
+                            ? '免认证放行'
+                            : pathTestResult.status === 'unsafe'
+                              ? '强制登录（非法路径）'
+                              : '需要登录'}
+                        </Badge>
+                        <Text fontSize="xs" color="gray.600">
+                          {pathTestResult.reason}
+                        </Text>
+                      </HStack>
+                    )}
+                  </VStack>
+                </Box>
+
+                {!isProtectPathsMode && activePathRules.length > 0 && (
+                  <Alert status="warning" borderRadius="md" py={2}>
+                    <AlertIcon />
+                    <Text fontSize="xs">
+                      安全提示：公开路径将绕过 SSLcat 访问控制页面，请确认对应后端接口已具备独立鉴权（如 Bearer Token、API Key、签名校验）或允许匿名访问。
+                    </Text>
+                  </Alert>
+                )}
+                {isProtectPathsMode && activePathRules.length > 0 && (
+                  <Alert status="info" borderRadius="md" py={2}>
+                    <AlertIcon />
+                    <Text fontSize="xs">
+                      安全保护：未命中上述规则的路径默认匿名可访问；如请求包含 <Code fontSize="xs">..</Code> 或编码路径穿越字符，将自动触发安全兜底强制要求登录。
+                    </Text>
+                  </Alert>
+                )}
               </VStack>
             </Box>
           </VStack>

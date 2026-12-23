@@ -481,6 +481,9 @@ func (s *Server) handleAPISiteAuthConfig(w http.ResponseWriter, r *http.Request)
 		AuthPasswordEnabled *bool                  `json:"auth_password_enabled,omitempty"`
 		AuthWebAuthnEnabled bool                   `json:"auth_webauthn_enabled,omitempty"`
 		AuthSessionSliding  *bool                  `json:"auth_session_sliding,omitempty"`
+		AuthScope           string                 `json:"auth_scope,omitempty"`
+		AuthPublicPaths     []string               `json:"auth_public_paths,omitempty"`
+		AuthProtectedPaths  []string               `json:"auth_protected_paths,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON")
@@ -503,6 +506,9 @@ func (s *Server) handleAPISiteAuthConfig(w http.ResponseWriter, r *http.Request)
 		AuthPasswordEnabled: req.AuthPasswordEnabled,
 		AuthWebAuthnEnabled: req.AuthWebAuthnEnabled,
 		AuthSessionSliding:  req.AuthSessionSliding,
+		AuthScope:           req.AuthScope,
+		AuthPublicPaths:     req.AuthPublicPaths,
+		AuthProtectedPaths:  req.AuthProtectedPaths,
 	}
 	if err := siteAuth.NormalizeAndValidate(); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())

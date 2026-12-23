@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.103] - 2026-12-23
+
+### Added
+
+- 统一站点访问控制（代理规则、静态站点、PHP 站点）新增 URI 路径级别保护范围控制，支持双模式切换：
+  - **全站保护，排除公开路径**（`auth_scope: "protect_all"`，默认）：通过 `auth_public_paths` 放行指定前缀或精确路径（如 `/mcp`、`=/health`），跳过 SSLcat 登录页；
+  - **全站公开，仅保护指定路径**（`auth_scope: "protect_paths"`）：默认整站公开，仅对 `auth_protected_paths` 命中的路径（如 `/admin`、`/dashboard`）要求登录认证。
+- 路径规则默认采用路径段边界匹配（`/mcp` 不误匹配 `/mcp-admin`），支持 `=` 前缀精确匹配（如 `=/health`、`=/`），并内置 Fail-Closed 防路径穿越与编码混淆校验（拦截 `..`、`%2e`、`%2f`、`%5c`、`\`、`%00`）。
+- 前端访问控制设置面板新增模式切换卡片、常用路径一键预设、批量粘贴、前缀/精确一键切换及内置「实时路径匹配测试器」。
+
 ## [2.5.102] - 2026-12-22
 
 ### Changed
