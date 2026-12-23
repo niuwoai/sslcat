@@ -364,7 +364,7 @@ func (am *authManager) LoadAuthConfig() {
 	if am.rule.AuthSessionTimeout > 0 {
 		am.timeoutInput.SetValue(strconv.Itoa(am.rule.AuthSessionTimeout))
 	} else {
-		am.timeoutInput.SetValue("3600")
+		am.timeoutInput.SetValue(strconv.Itoa(config.DefaultSiteAuthSessionTimeout))
 	}
 	if am.rule.AuthCookieDomain != "" {
 		am.cookieDomainInput.SetValue(am.rule.AuthCookieDomain)
@@ -380,13 +380,13 @@ func (am *authManager) SaveAuthConfig() error {
 
 	timeoutStr := strings.TrimSpace(am.timeoutInput.Value())
 	if timeoutStr != "" {
-		if timeout, err := strconv.Atoi(timeoutStr); err == nil && timeout > 0 {
+		if timeout, err := strconv.Atoi(timeoutStr); err == nil && timeout >= config.MinSiteAuthSessionTimeout {
 			am.rule.AuthSessionTimeout = timeout
 		} else {
-			am.rule.AuthSessionTimeout = 3600 // 默认值
+			am.rule.AuthSessionTimeout = config.DefaultSiteAuthSessionTimeout // 默认值
 		}
 	} else {
-		am.rule.AuthSessionTimeout = 3600 // 默认值
+		am.rule.AuthSessionTimeout = config.DefaultSiteAuthSessionTimeout // 默认值
 	}
 
 	cookieDomain := strings.TrimSpace(am.cookieDomainInput.Value())

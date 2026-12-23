@@ -51,6 +51,7 @@ func (s *Server) handleAPIStaticSites(w http.ResponseWriter, r *http.Request) {
 			AuthRequireUsername *bool                       `json:"auth_require_username,omitempty"`
 			AuthPasswordEnabled *bool                       `json:"auth_password_enabled,omitempty"`
 			AuthWebAuthnEnabled bool                        `json:"auth_webauthn_enabled,omitempty"`
+			AuthSessionSliding  *bool                       `json:"auth_session_sliding,omitempty"`
 		}
 
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -99,6 +100,7 @@ func (s *Server) handleAPIStaticSites(w http.ResponseWriter, r *http.Request) {
 			AuthRequireUsername: req.AuthRequireUsername,
 			AuthPasswordEnabled: req.AuthPasswordEnabled,
 			AuthWebAuthnEnabled: req.AuthWebAuthnEnabled,
+			AuthSessionSliding:  req.AuthSessionSliding,
 		}
 		if err := siteAuth.NormalizeAndValidate(); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -184,6 +186,7 @@ func (s *Server) handleAPIStaticSites(w http.ResponseWriter, r *http.Request) {
 			AuthRequireUsername *bool                       `json:"auth_require_username,omitempty"`
 			AuthPasswordEnabled *bool                       `json:"auth_password_enabled,omitempty"`
 			AuthWebAuthnEnabled bool                        `json:"auth_webauthn_enabled,omitempty"`
+			AuthSessionSliding  *bool                       `json:"auth_session_sliding,omitempty"`
 		}
 
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -233,6 +236,7 @@ func (s *Server) handleAPIStaticSites(w http.ResponseWriter, r *http.Request) {
 			AuthRequireUsername: req.AuthRequireUsername,
 			AuthPasswordEnabled: req.AuthPasswordEnabled,
 			AuthWebAuthnEnabled: req.AuthWebAuthnEnabled,
+			AuthSessionSliding:  req.AuthSessionSliding,
 		}
 		if err := siteAuth.NormalizeAndValidate(); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -326,6 +330,7 @@ func (s *Server) handleAPIPHPSites(w http.ResponseWriter, r *http.Request) {
 			AuthRequireUsername *bool                   `json:"auth_require_username,omitempty"`
 			AuthPasswordEnabled *bool                   `json:"auth_password_enabled,omitempty"`
 			AuthWebAuthnEnabled bool                    `json:"auth_webauthn_enabled,omitempty"`
+			AuthSessionSliding  *bool                   `json:"auth_session_sliding,omitempty"`
 		}
 
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -355,6 +360,7 @@ func (s *Server) handleAPIPHPSites(w http.ResponseWriter, r *http.Request) {
 			AuthRequireUsername: req.AuthRequireUsername,
 			AuthPasswordEnabled: req.AuthPasswordEnabled,
 			AuthWebAuthnEnabled: req.AuthWebAuthnEnabled,
+			AuthSessionSliding:  req.AuthSessionSliding,
 		}
 		if err := siteAuth.NormalizeAndValidate(); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -462,6 +468,7 @@ func (s *Server) handleAPIPHPSites(w http.ResponseWriter, r *http.Request) {
 			AuthRequireUsername *bool                   `json:"auth_require_username,omitempty"`
 			AuthPasswordEnabled *bool                   `json:"auth_password_enabled,omitempty"`
 			AuthWebAuthnEnabled bool                    `json:"auth_webauthn_enabled,omitempty"`
+			AuthSessionSliding  *bool                   `json:"auth_session_sliding,omitempty"`
 		}
 
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -501,6 +508,7 @@ func (s *Server) handleAPIPHPSites(w http.ResponseWriter, r *http.Request) {
 			AuthRequireUsername: req.AuthRequireUsername,
 			AuthPasswordEnabled: req.AuthPasswordEnabled,
 			AuthWebAuthnEnabled: req.AuthWebAuthnEnabled,
+			AuthSessionSliding:  req.AuthSessionSliding,
 		}
 		if err := siteAuth.NormalizeAndValidate(); err != nil {
 			w.WriteHeader(http.StatusBadRequest)

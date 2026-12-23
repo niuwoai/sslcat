@@ -5,6 +5,15 @@ import (
 	"strings"
 )
 
+const (
+	// DefaultSiteAuthSessionTimeout 默认站点访问控制会话有效期（24 小时）
+	DefaultSiteAuthSessionTimeout = 86400
+	// MinSiteAuthSessionTimeout 最小站点访问控制会话有效期（60 秒）
+	MinSiteAuthSessionTimeout = 60
+	// MaxSiteAuthSessionTimeout 最大站点访问控制会话有效期（365 天）
+	MaxSiteAuthSessionTimeout = 365 * 86400
+)
+
 // SiteAuthConfig 站点统一访问控制配置（代理规则、静态站点、PHP 站点复用）。
 type SiteAuthConfig struct {
 	Domain              string          `json:"-"`
@@ -15,6 +24,7 @@ type SiteAuthConfig struct {
 	AuthRequireUsername *bool           `json:"auth_require_username,omitempty"` // nil 默认为 true
 	AuthPasswordEnabled *bool           `json:"auth_password_enabled,omitempty"` // nil 默认为 true
 	AuthWebAuthnEnabled bool            `json:"auth_webauthn_enabled,omitempty"`
+	AuthSessionSliding  *bool           `json:"auth_session_sliding,omitempty"`  // nil 默认为 true（活跃请求自动顺延有效期）
 }
 
 // IsRequireUsername 返回是否需要输入用户名（默认 true，保持历史兼容）。
@@ -41,10 +51,24 @@ func (c *SiteAuthConfig) IsWebAuthnEnabled() bool {
 	return c.AuthWebAuthnEnabled
 }
 
-// EffectiveSessionTimeout 返回生效的会话超时（秒），默认 3600。
+// IsSessionSliding 返回是否在收到请求时自动刷新登录有效期（默认 true）。
+func (c *SiteAuthConfig) IsSessionSliding() bool {
+	if c == nil || c.AuthSessionSliding == nil {
+		return true
+	}
+	return *c.AuthSessionSliding
+}
+
+// EffectiveSessionTimeout 返回生效的会话超时（秒），默认 86400（24 小时）。
 func (c *SiteAuthConfig) EffectiveSessionTimeout() int {
 	if c == nil || c.AuthSessionTimeout <= 0 {
-		return 3600
+		return DefaultSiteAuthSessionTimeout
+	}
+	if c.AuthSessionTimeout < MinSiteAuthSessionTimeout {
+		return MinSiteAuthSessionTimeout
+	}
+	if c.AuthSessionTimeout > MaxSiteAuthSessionTimeout {
+		return MaxSiteAuthSessionTimeout
 	}
 	return c.AuthSessionTimeout
 }
@@ -72,6 +96,7 @@ func (c *SiteAuthConfig) NormalizeAndValidate() error {
 		c.AuthRequireUsername = nil
 		c.AuthPasswordEnabled = nil
 		c.AuthWebAuthnEnabled = false
+		c.AuthSessionSliding = nil
 		return nil
 	}
 
@@ -86,6 +111,7 @@ func (c *SiteAuthConfig) NormalizeAndValidate() error {
 	c.AuthRequireUsername = BoolPtr(requireUsername)
 	c.AuthPasswordEnabled = BoolPtr(passwordEnabled)
 	c.AuthWebAuthnEnabled = webauthnEnabled
+	c.AuthSessionSliding = BoolPtr(c.IsSessionSliding())
 
 	if passwordEnabled {
 		normalized := make([]ProxyAuthUser, 0, len(c.AuthUsers))
@@ -125,7 +151,11 @@ func (c *SiteAuthConfig) NormalizeAndValidate() error {
 	}
 
 	if c.AuthSessionTimeout <= 0 {
-		c.AuthSessionTimeout = 3600
+		c.AuthSessionTimeout = DefaultSiteAuthSessionTimeout
+	} else if c.AuthSessionTimeout < MinSiteAuthSessionTimeout {
+		return fmt.Errorf("登录有效期不能少于 %d 秒", MinSiteAuthSessionTimeout)
+	} else if c.AuthSessionTimeout > MaxSiteAuthSessionTimeout {
+		return fmt.Errorf("登录有效期不能超过 %d 天（%d 秒）", MaxSiteAuthSessionTimeout/86400, MaxSiteAuthSessionTimeout)
 	}
 	c.AuthCookieDomain = strings.TrimSpace(c.AuthCookieDomain)
 	if c.AuthCookieDomain == "" {
@@ -148,6 +178,7 @@ func (r *ProxyRule) AccessControlConfig() *SiteAuthConfig {
 		AuthRequireUsername: r.AuthRequireUsername,
 		AuthPasswordEnabled: r.AuthPasswordEnabled,
 		AuthWebAuthnEnabled: r.AuthWebAuthnEnabled,
+		AuthSessionSliding:  r.AuthSessionSliding,
 	}
 }
 
@@ -163,6 +194,7 @@ func (r *ProxyRule) ApplyAccessControl(c *SiteAuthConfig) {
 	r.AuthRequireUsername = c.AuthRequireUsername
 	r.AuthPasswordEnabled = c.AuthPasswordEnabled
 	r.AuthWebAuthnEnabled = c.AuthWebAuthnEnabled
+	r.AuthSessionSliding = c.AuthSessionSliding
 }
 
 // AccessControlConfig 返回静态站点的统一访问控制配置。
@@ -179,6 +211,7 @@ func (s *StaticSite) AccessControlConfig() *SiteAuthConfig {
 		AuthRequireUsername: s.AuthRequireUsername,
 		AuthPasswordEnabled: s.AuthPasswordEnabled,
 		AuthWebAuthnEnabled: s.AuthWebAuthnEnabled,
+		AuthSessionSliding:  s.AuthSessionSliding,
 	}
 }
 
@@ -194,6 +227,7 @@ func (s *StaticSite) ApplyAccessControl(c *SiteAuthConfig) {
 	s.AuthRequireUsername = c.AuthRequireUsername
 	s.AuthPasswordEnabled = c.AuthPasswordEnabled
 	s.AuthWebAuthnEnabled = c.AuthWebAuthnEnabled
+	s.AuthSessionSliding = c.AuthSessionSliding
 }
 
 // AccessControlConfig 返回 PHP 站点的统一访问控制配置。
@@ -210,6 +244,7 @@ func (s *PHPSite) AccessControlConfig() *SiteAuthConfig {
 		AuthRequireUsername: s.AuthRequireUsername,
 		AuthPasswordEnabled: s.AuthPasswordEnabled,
 		AuthWebAuthnEnabled: s.AuthWebAuthnEnabled,
+		AuthSessionSliding:  s.AuthSessionSliding,
 	}
 }
 
@@ -225,4 +260,5 @@ func (s *PHPSite) ApplyAccessControl(c *SiteAuthConfig) {
 	s.AuthRequireUsername = c.AuthRequireUsername
 	s.AuthPasswordEnabled = c.AuthPasswordEnabled
 	s.AuthWebAuthnEnabled = c.AuthWebAuthnEnabled
+	s.AuthSessionSliding = c.AuthSessionSliding
 }

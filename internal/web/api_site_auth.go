@@ -21,7 +21,7 @@ func (s *Server) enforceSiteAuth(w http.ResponseWriter, r *http.Request, authCfg
 	if s.proxyAuthManager == nil {
 		return true
 	}
-	if s.proxyAuthManager.CheckSiteAuth(r, authCfg) {
+	if s.proxyAuthManager.CheckAndRefreshSiteAuth(w, r, authCfg) {
 		return true
 	}
 	if s.proxyAuthManager.ProcessSiteLogin(w, r, authCfg) {
@@ -480,6 +480,7 @@ func (s *Server) handleAPISiteAuthConfig(w http.ResponseWriter, r *http.Request)
 		AuthRequireUsername *bool                  `json:"auth_require_username,omitempty"`
 		AuthPasswordEnabled *bool                  `json:"auth_password_enabled,omitempty"`
 		AuthWebAuthnEnabled bool                   `json:"auth_webauthn_enabled,omitempty"`
+		AuthSessionSliding  *bool                  `json:"auth_session_sliding,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON")
@@ -501,6 +502,7 @@ func (s *Server) handleAPISiteAuthConfig(w http.ResponseWriter, r *http.Request)
 		AuthRequireUsername: req.AuthRequireUsername,
 		AuthPasswordEnabled: req.AuthPasswordEnabled,
 		AuthWebAuthnEnabled: req.AuthWebAuthnEnabled,
+		AuthSessionSliding:  req.AuthSessionSliding,
 	}
 	if err := siteAuth.NormalizeAndValidate(); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -576,8 +578,8 @@ func (s *Server) handleAPISiteAuthConfig(w http.ResponseWriter, r *http.Request)
 		s.proxyAuthManager.ClearDomainSessions(domain)
 	}
 
-	s.log.Infof("已快速保存站点访问控制配置: domain=%s, type=%s, enabled=%v, req_user=%v, pwd=%v, webauthn=%v",
-		domain, siteType, siteAuth.AuthEnabled, siteAuth.IsRequireUsername(), siteAuth.IsPasswordEnabled(), siteAuth.IsWebAuthnEnabled())
+	s.log.Infof("已快速保存站点访问控制配置: domain=%s, type=%s, enabled=%v, req_user=%v, pwd=%v, webauthn=%v, timeout=%ds, sliding=%v",
+		domain, siteType, siteAuth.AuthEnabled, siteAuth.IsRequireUsername(), siteAuth.IsPasswordEnabled(), siteAuth.IsWebAuthnEnabled(), siteAuth.EffectiveSessionTimeout(), siteAuth.IsSessionSliding())
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{

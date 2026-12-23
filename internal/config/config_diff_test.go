@@ -438,7 +438,8 @@ func TestSaveConfigPreservesExplicitFalseAuthFlags(t *testing.T) {
 			AuthRequireUsername: BoolPtr(false),
 			AuthPasswordEnabled: BoolPtr(false),
 			AuthWebAuthnEnabled: true,
-			AuthSessionTimeout:  3600,
+			AuthSessionTimeout:  7200,
+			AuthSessionSliding:  BoolPtr(false),
 			AuthCookieDomain:    "imac.83d.me",
 			WAFEnabled:          BoolPtr(false),
 		},
@@ -491,6 +492,12 @@ func TestSaveConfigPreservesExplicitFalseAuthFlags(t *testing.T) {
 	}
 	if !proxyAuth.IsWebAuthnEnabled() {
 		t.Error("代理规则 auth_webauthn_enabled 应保持为 true")
+	}
+	if proxyAuth.IsSessionSliding() {
+		t.Error("代理规则 auth_session_sliding 应保持为显式 false")
+	}
+	if proxyAuth.AuthSessionTimeout != 7200 {
+		t.Errorf("代理规则 auth_session_timeout 应保持为 7200，实际 %d", proxyAuth.AuthSessionTimeout)
 	}
 	if loaded.Proxy.Rules[0].WAFEnabled == nil || *loaded.Proxy.Rules[0].WAFEnabled {
 		t.Error("代理规则 waf_enabled 应保持显式 false")

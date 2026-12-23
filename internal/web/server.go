@@ -453,6 +453,9 @@ func NewServer(cfg *config.Config, proxyMgr *proxy.Manager, secMgr *security.Man
 	server.sessionManager = sessionManager
 	server.log.Infof("会话管理器已初始化，存储类型: %s，数据目录: %s", sessionStorage, dataDir)
 
+	// 配置站点访问控制会话持久化，避免服务重启导致长会话全部失效
+	server.proxyAuthManager.SetStoragePath(filepath.Join(dataDir, "proxy_auth_sessions.json"))
+
 	// 初始化站点访问控制 WebAuthn 存储（按站点域名独立管理凭证）
 	siteWebAuthnStore, err := NewSiteWebAuthnStore(dataDir, server.log.WithField("component", "site_webauthn"))
 	if err != nil {

@@ -211,11 +211,12 @@ type ProxyRule struct {
 	// 访问控制设置
 	AuthEnabled         bool            `json:"auth_enabled"`                    // 是否开启访问控制
 	AuthUsers           []ProxyAuthUser `json:"auth_users,omitempty"`            // 用户密码列表
-	AuthSessionTimeout  int             `json:"auth_session_timeout"`            // 登录有效期（秒），默认3600
+	AuthSessionTimeout  int             `json:"auth_session_timeout"`            // 登录有效期（秒），默认86400（24小时）
 	AuthCookieDomain    string          `json:"auth_cookie_domain"`              // Cookie作用域，默认为代理域名
 	AuthRequireUsername *bool           `json:"auth_require_username,omitempty"` // 是否需要用户名（nil 默认为 true）
 	AuthPasswordEnabled *bool           `json:"auth_password_enabled,omitempty"` // 是否启用密码登录（nil 默认为 true）
 	AuthWebAuthnEnabled bool            `json:"auth_webauthn_enabled,omitempty"` // 是否启用指纹/Passkey登录
+	AuthSessionSliding  *bool           `json:"auth_session_sliding,omitempty"`  // 是否在有请求时自动顺延有效期（nil 默认为 true）
 
 	// 代理超时配置
 	ConnectTimeoutSec        int  `json:"connect_timeout_sec"`         // 连接超时（秒），默认30
@@ -657,6 +658,7 @@ type StaticSite struct {
 	AuthRequireUsername *bool           `json:"auth_require_username,omitempty"`
 	AuthPasswordEnabled *bool           `json:"auth_password_enabled,omitempty"`
 	AuthWebAuthnEnabled bool            `json:"auth_webauthn_enabled,omitempty"`
+	AuthSessionSliding  *bool           `json:"auth_session_sliding,omitempty"`
 
 	// 路径前缀匹配配置
 	PathPrefixes []string `json:"path_prefixes,omitempty"` // 路径前缀列表，如 ["/api/v1/", "/api/v2/"]
@@ -738,6 +740,7 @@ type PHPSite struct {
 	AuthRequireUsername *bool           `json:"auth_require_username,omitempty"`
 	AuthPasswordEnabled *bool           `json:"auth_password_enabled,omitempty"`
 	AuthWebAuthnEnabled bool            `json:"auth_webauthn_enabled,omitempty"`
+	AuthSessionSliding  *bool           `json:"auth_session_sliding,omitempty"`
 
 	// 路径前缀匹配配置
 	PathPrefixes []string `json:"path_prefixes,omitempty"` // 路径前缀列表，如 ["/api/v1/", "/api/v2/"]
@@ -1853,6 +1856,7 @@ func diffConfig(current, defaultConfig *Config) (map[string]interface{}, error) 
 var preserveExplicitFalseKeys = map[string]struct{}{
 	"auth_require_username": {},
 	"auth_password_enabled": {},
+	"auth_session_sliding":  {},
 	"waf_enabled":           {},
 	"access_log_enabled":    {},
 	"error_log_enabled":     {},

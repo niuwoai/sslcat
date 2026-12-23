@@ -71,7 +71,7 @@ func (s *Server) handleProxyAdd(w http.ResponseWriter, r *http.Request) {
 			// 处理访问控制字段
 			authEnabled := r.FormValue("auth_enabled") == "on"
 			var authUsers []config.ProxyAuthUser
-			var authSessionTimeout int = 3600
+			var authSessionTimeout int = config.DefaultSiteAuthSessionTimeout
 			var authCookieDomain string = domain
 
 			if authEnabled {
@@ -102,7 +102,7 @@ func (s *Server) handleProxyAdd(w http.ResponseWriter, r *http.Request) {
 
 				// 会话超时时间
 				if v := strings.TrimSpace(r.FormValue("auth_session_timeout")); v != "" {
-					if n, err := strconv.Atoi(v); err == nil && n >= 300 {
+					if n, err := strconv.Atoi(v); err == nil && n >= config.MinSiteAuthSessionTimeout {
 						authSessionTimeout = n
 					}
 				}
@@ -249,13 +249,13 @@ func (s *Server) handleProxyEdit(w http.ResponseWriter, r *http.Request) {
 
 				// 会话超时时间
 				if v := strings.TrimSpace(r.FormValue("auth_session_timeout")); v != "" {
-					if n, err := strconv.Atoi(v); err == nil && n >= 300 {
+					if n, err := strconv.Atoi(v); err == nil && n >= config.MinSiteAuthSessionTimeout {
 						cfg.Proxy.Rules[index].AuthSessionTimeout = n
 					} else {
-						cfg.Proxy.Rules[index].AuthSessionTimeout = 3600 // 默认1小时
+						cfg.Proxy.Rules[index].AuthSessionTimeout = config.DefaultSiteAuthSessionTimeout
 					}
 				} else {
-					cfg.Proxy.Rules[index].AuthSessionTimeout = 3600
+					cfg.Proxy.Rules[index].AuthSessionTimeout = config.DefaultSiteAuthSessionTimeout
 				}
 
 				// Cookie域名

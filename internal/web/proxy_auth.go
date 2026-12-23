@@ -4,10 +4,12 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"html"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -17,18 +19,24 @@ import (
 
 // ProxyAuthSession 站点/代理访问控制会话
 type ProxyAuthSession struct {
-	Domain    string    `json:"domain"`
-	Username  string    `json:"username"`
-	LoginTime time.Time `json:"login_time"`
-	ExpiresAt time.Time `json:"expires_at"`
-	SessionID string    `json:"session_id"`
+	Domain              string    `json:"domain"`
+	Username            string    `json:"username"`
+	LoginTime           time.Time `json:"login_time"`
+	LastAccessAt        time.Time `json:"last_access_at"`
+	ExpiresAt           time.Time `json:"expires_at"`
+	SessionID           string    `json:"session_id"`
+	LastCookieRefreshAt time.Time `json:"-"`
+	LastCookieMaxAge    int       `json:"-"`
 }
 
 // ProxyAuthManager 站点/代理访问控制管理器
 type ProxyAuthManager struct {
 	mu            sync.RWMutex
+	persistMu     sync.Mutex
 	sessions      map[string]*ProxyAuthSession // sessionID -> session
 	webauthnStore *SiteWebAuthnStore
+	storagePath   string
+	nowFunc       func() time.Time
 	log           Logger
 }
 
@@ -42,6 +50,7 @@ type Logger interface {
 func NewProxyAuthManager(log Logger) *ProxyAuthManager {
 	manager := &ProxyAuthManager{
 		sessions: make(map[string]*ProxyAuthSession),
+		nowFunc:  time.Now,
 		log:      log,
 	}
 
@@ -49,6 +58,134 @@ func NewProxyAuthManager(log Logger) *ProxyAuthManager {
 	go manager.cleanupExpiredSessions()
 
 	return manager
+}
+
+func (p *ProxyAuthManager) now() time.Time {
+	if p.nowFunc != nil {
+		return p.nowFunc()
+	}
+	return time.Now()
+}
+
+// SetStoragePath 配置会话持久化文件路径并加载未过期的历史会话。
+func (p *ProxyAuthManager) SetStoragePath(path string) {
+	path = strings.TrimSpace(path)
+	p.mu.Lock()
+	p.storagePath = path
+	p.mu.Unlock()
+	if path != "" {
+		p.loadSessions()
+	}
+}
+
+func (p *ProxyAuthManager) loadSessions() {
+	p.mu.RLock()
+	path := p.storagePath
+	p.mu.RUnlock()
+	if path == "" {
+		return
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if !os.IsNotExist(err) && p.log != nil {
+			p.log.Warnf("加载站点访问控制会话失败: %v", err)
+		}
+		return
+	}
+
+	var stored []*ProxyAuthSession
+	if err := json.Unmarshal(data, &stored); err != nil {
+		if p.log != nil {
+			p.log.Warnf("解析站点访问控制会话文件失败: %v", err)
+		}
+		return
+	}
+
+	now := p.now()
+	loaded := 0
+	p.mu.Lock()
+	for _, s := range stored {
+		if s == nil || s.SessionID == "" || s.Domain == "" || now.After(s.ExpiresAt) {
+			continue
+		}
+		if s.LastAccessAt.IsZero() {
+			s.LastAccessAt = s.LoginTime
+		}
+		p.sessions[s.SessionID] = s
+		loaded++
+	}
+	p.mu.Unlock()
+
+	if loaded > 0 && p.log != nil {
+		p.log.Infof("已恢复 %d 个未过期的站点访问控制会话", loaded)
+	}
+}
+
+func (p *ProxyAuthManager) saveSessions() {
+	p.mu.RLock()
+	path := p.storagePath
+	if path == "" {
+		p.mu.RUnlock()
+		return
+	}
+	now := p.now()
+	snapshot := make([]*ProxyAuthSession, 0, len(p.sessions))
+	for _, s := range p.sessions {
+		if s == nil || now.After(s.ExpiresAt) {
+			continue
+		}
+		copied := *s
+		snapshot = append(snapshot, &copied)
+	}
+	p.mu.RUnlock()
+
+	data, err := json.Marshal(snapshot)
+	if err != nil {
+		if p.log != nil {
+			p.log.Warnf("序列化站点访问控制会话失败: %v", err)
+		}
+		return
+	}
+
+	p.persistMu.Lock()
+	defer p.persistMu.Unlock()
+	if err := writeSensitiveFileAtomically(path, data, 0600); err != nil && p.log != nil {
+		p.log.Warnf("持久化站点访问控制会话失败: %v", err)
+	}
+}
+
+func cookieRefreshInterval(timeoutSec int) time.Duration {
+	if timeoutSec <= 0 {
+		return 30 * time.Second
+	}
+	d := time.Duration(timeoutSec) * time.Second / 10
+	if d > 30*time.Second {
+		return 30 * time.Second
+	}
+	if d < time.Second {
+		return time.Second
+	}
+	return d
+}
+
+func (p *ProxyAuthManager) buildSessionCookie(r *http.Request, authCfg *config.SiteAuthConfig, normDomain, sessionID string, maxAge int) *http.Cookie {
+	cookieDomain := authCfg.EffectiveCookieDomain()
+	// localhost 或纯 IP 不设置 Domain 属性，交由浏览器作为 host-only cookie 处理
+	if strings.EqualFold(cookieDomain, "localhost") || net.ParseIP(cookieDomain) != nil {
+		cookieDomain = ""
+	}
+	return &http.Cookie{
+		Name:     p.getSessionCookieName(normDomain),
+		Value:    sessionID,
+		Path:     "/",
+		Domain:   cookieDomain,
+		MaxAge:   maxAge,
+		Expires:  p.now().Add(time.Duration(maxAge) * time.Second),
+		HttpOnly: true,
+		Secure:   r != nil && (r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")),
+		SameSite: http.SameSiteLaxMode,
+	}
 }
 
 // SetWebAuthnStore 关联站点 WebAuthn 凭证存储。
@@ -73,34 +210,70 @@ func (p *ProxyAuthManager) CheckAuth(r *http.Request, rule *config.ProxyRule) bo
 	return p.CheckSiteAuth(r, rule.AccessControlConfig())
 }
 
-// CheckSiteAuth 检查站点/代理访问权限，返回是否已认证。
+// CheckSiteAuth 检查站点/代理访问权限，返回是否已认证（同时在启用滑动续期时更新服务端会话过期时间）。
 func (p *ProxyAuthManager) CheckSiteAuth(r *http.Request, authCfg *config.SiteAuthConfig) bool {
+	return p.CheckAndRefreshSiteAuth(nil, r, authCfg)
+}
+
+// CheckAndRefreshSiteAuth 检查站点/代理访问权限；若启用滑动续期，每次有效请求都会将
+// 服务端会话有效期顺延一个完整周期，并按节流间隔刷新浏览器 Cookie 的 Max-Age/Expires。
+func (p *ProxyAuthManager) CheckAndRefreshSiteAuth(w http.ResponseWriter, r *http.Request, authCfg *config.SiteAuthConfig) bool {
 	if authCfg == nil || !authCfg.AuthEnabled {
 		return true
 	}
 
 	normDomain := normalizeSiteDomain(authCfg.Domain)
 	cookie, err := r.Cookie(p.getSessionCookieName(normDomain))
-	if err != nil {
+	if err != nil || cookie.Value == "" {
 		return false
 	}
 
-	p.mu.RLock()
+	now := p.now()
+	sliding := authCfg.IsSessionSliding()
+	timeout := authCfg.EffectiveSessionTimeout()
+
+	p.mu.Lock()
 	session, exists := p.sessions[cookie.Value]
-	p.mu.RUnlock()
 	if !exists {
-		return false
-	}
-
-	if time.Now().After(session.ExpiresAt) {
-		p.mu.Lock()
-		delete(p.sessions, cookie.Value)
 		p.mu.Unlock()
 		return false
 	}
 
-	if !strings.EqualFold(session.Domain, normDomain) {
+	if now.After(session.ExpiresAt) {
+		delete(p.sessions, cookie.Value)
+		p.mu.Unlock()
+		p.saveSessions()
 		return false
+	}
+
+	if !strings.EqualFold(session.Domain, normDomain) {
+		p.mu.Unlock()
+		return false
+	}
+
+	shouldSetCookie := false
+	shouldPersist := false
+	if sliding {
+		session.LastAccessAt = now
+		session.ExpiresAt = now.Add(time.Duration(timeout) * time.Second)
+
+		refreshInterval := cookieRefreshInterval(timeout)
+		if w != nil && (session.LastCookieMaxAge != timeout ||
+			session.LastCookieRefreshAt.IsZero() ||
+			now.Sub(session.LastCookieRefreshAt) >= refreshInterval) {
+			session.LastCookieRefreshAt = now
+			session.LastCookieMaxAge = timeout
+			shouldSetCookie = true
+			shouldPersist = true
+		}
+	}
+	p.mu.Unlock()
+
+	if shouldSetCookie && w != nil {
+		http.SetCookie(w, p.buildSessionCookie(r, authCfg, normDomain, cookie.Value, timeout))
+	}
+	if shouldPersist {
+		p.saveSessions()
 	}
 
 	return true
@@ -111,35 +284,24 @@ func (p *ProxyAuthManager) CreateSiteSession(w http.ResponseWriter, r *http.Requ
 	normDomain := normalizeSiteDomain(authCfg.Domain)
 	timeout := authCfg.EffectiveSessionTimeout()
 	sessionID := p.generateSessionID()
-	now := time.Now()
+	now := p.now()
 	session := &ProxyAuthSession{
-		Domain:    normDomain,
-		Username:  username,
-		LoginTime: now,
-		ExpiresAt: now.Add(time.Duration(timeout) * time.Second),
-		SessionID: sessionID,
+		Domain:              normDomain,
+		Username:            username,
+		LoginTime:           now,
+		LastAccessAt:        now,
+		ExpiresAt:           now.Add(time.Duration(timeout) * time.Second),
+		SessionID:           sessionID,
+		LastCookieRefreshAt: now,
+		LastCookieMaxAge:    timeout,
 	}
 
 	p.mu.Lock()
 	p.sessions[sessionID] = session
 	p.mu.Unlock()
+	p.saveSessions()
 
-	cookieDomain := authCfg.EffectiveCookieDomain()
-	// localhost 或纯 IP 不设置 Domain 属性，交由浏览器作为 host-only cookie 处理
-	if strings.EqualFold(cookieDomain, "localhost") || net.ParseIP(cookieDomain) != nil {
-		cookieDomain = ""
-	}
-
-	cookie := &http.Cookie{
-		Name:     p.getSessionCookieName(normDomain),
-		Value:    sessionID,
-		Path:     "/",
-		Domain:   cookieDomain,
-		MaxAge:   timeout,
-		HttpOnly: true,
-		Secure:   r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"),
-		SameSite: http.SameSiteLaxMode,
-	}
+	cookie := p.buildSessionCookie(r, authCfg, normDomain, sessionID, timeout)
 	http.SetCookie(w, cookie)
 	return session
 }
@@ -836,17 +998,22 @@ func (p *ProxyAuthManager) cleanupExpiredSessions() {
 	defer ticker.Stop()
 
 	for range ticker.C {
-		now := time.Now()
+		now := p.now()
+		removed := 0
 		p.mu.Lock()
 		for sessionID, session := range p.sessions {
 			if now.After(session.ExpiresAt) {
 				delete(p.sessions, sessionID)
+				removed++
 				if p.log != nil {
 					p.log.Infof("清理过期会话: domain=%s, username=%s", session.Domain, session.Username)
 				}
 			}
 		}
 		p.mu.Unlock()
+		if removed > 0 {
+			p.saveSessions()
+		}
 	}
 }
 
@@ -858,6 +1025,7 @@ func (p *ProxyAuthManager) LogoutUser(w http.ResponseWriter, r *http.Request, do
 		p.mu.Lock()
 		delete(p.sessions, cookie.Value)
 		p.mu.Unlock()
+		p.saveSessions()
 
 		http.SetCookie(w, &http.Cookie{
 			Name:     p.getSessionCookieName(normDomain),
@@ -876,10 +1044,11 @@ func (p *ProxyAuthManager) GetSessionInfo(domain string) map[string]interface{} 
 	normDomain := normalizeSiteDomain(domain)
 	count := 0
 	users := make([]string, 0)
+	now := p.now()
 
 	p.mu.RLock()
 	for _, session := range p.sessions {
-		if strings.EqualFold(session.Domain, normDomain) && time.Now().Before(session.ExpiresAt) {
+		if strings.EqualFold(session.Domain, normDomain) && now.Before(session.ExpiresAt) {
 			count++
 			users = append(users, session.Username)
 		}
@@ -905,8 +1074,11 @@ func (p *ProxyAuthManager) ClearDomainSessions(domain string) int {
 		}
 	}
 	p.mu.Unlock()
-	if cleared > 0 && p.log != nil {
-		p.log.Infof("已清除域名 %s 的 %d 个会话", normDomain, cleared)
+	if cleared > 0 {
+		p.saveSessions()
+		if p.log != nil {
+			p.log.Infof("已清除域名 %s 的 %d 个会话", normDomain, cleared)
+		}
 	}
 	return cleared
 }

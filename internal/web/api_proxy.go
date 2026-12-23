@@ -96,6 +96,7 @@ func (s *Server) handleAPIProxyRulesPost(w http.ResponseWriter, r *http.Request)
 		AuthRequireUsername *bool                  `json:"auth_require_username,omitempty"`
 		AuthPasswordEnabled *bool                  `json:"auth_password_enabled,omitempty"`
 		AuthWebAuthnEnabled bool                   `json:"auth_webauthn_enabled,omitempty"`
+		AuthSessionSliding  *bool                  `json:"auth_session_sliding,omitempty"`
 
 		// 代理超时配置
 		ConnectTimeoutSec        int               `json:"connect_timeout_sec"`
@@ -133,6 +134,7 @@ func (s *Server) handleAPIProxyRulesPost(w http.ResponseWriter, r *http.Request)
 		AuthRequireUsername: req.AuthRequireUsername,
 		AuthPasswordEnabled: req.AuthPasswordEnabled,
 		AuthWebAuthnEnabled: req.AuthWebAuthnEnabled,
+		AuthSessionSliding:  req.AuthSessionSliding,
 	}
 	if err := siteAuth.NormalizeAndValidate(); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
@@ -180,6 +182,7 @@ func (s *Server) handleAPIProxyRulesPost(w http.ResponseWriter, r *http.Request)
 		AuthRequireUsername: siteAuth.AuthRequireUsername,
 		AuthPasswordEnabled: siteAuth.AuthPasswordEnabled,
 		AuthWebAuthnEnabled: siteAuth.AuthWebAuthnEnabled,
+		AuthSessionSliding:  siteAuth.AuthSessionSliding,
 
 		// 代理超时配置
 		ConnectTimeoutSec:        req.ConnectTimeoutSec,
@@ -355,6 +358,7 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 			AuthRequireUsername *bool                  `json:"auth_require_username,omitempty"`
 			AuthPasswordEnabled *bool                  `json:"auth_password_enabled,omitempty"`
 			AuthWebAuthnEnabled bool                   `json:"auth_webauthn_enabled,omitempty"`
+			AuthSessionSliding  *bool                  `json:"auth_session_sliding,omitempty"`
 
 			// 代理超时配置 / 自定义头
 			ConnectTimeoutSec        int               `json:"connect_timeout_sec"`
@@ -438,6 +442,7 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 			AuthRequireUsername: req.AuthRequireUsername,
 			AuthPasswordEnabled: req.AuthPasswordEnabled,
 			AuthWebAuthnEnabled: req.AuthWebAuthnEnabled,
+			AuthSessionSliding:  req.AuthSessionSliding,
 		}
 		if err := siteAuth.NormalizeAndValidate(); err != nil {
 			w.Header().Set("Content-Type", "application/json")
@@ -533,6 +538,7 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 			AuthRequireUsername *bool                  `json:"auth_require_username,omitempty"`
 			AuthPasswordEnabled *bool                  `json:"auth_password_enabled,omitempty"`
 			AuthWebAuthnEnabled bool                   `json:"auth_webauthn_enabled,omitempty"`
+			AuthSessionSliding  *bool                  `json:"auth_session_sliding,omitempty"`
 
 			// 代理超时配置
 			ConnectTimeoutSec        int               `json:"connect_timeout_sec"`
@@ -620,6 +626,7 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 					AuthRequireUsername: req.AuthRequireUsername,
 					AuthPasswordEnabled: req.AuthPasswordEnabled,
 					AuthWebAuthnEnabled: req.AuthWebAuthnEnabled,
+					AuthSessionSliding:  req.AuthSessionSliding,
 				}
 				if err := siteAuth.NormalizeAndValidate(); err != nil {
 					w.Header().Set("Content-Type", "application/json")

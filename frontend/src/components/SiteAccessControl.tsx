@@ -22,6 +22,9 @@ import {
   IconButton,
   Code,
   Flex,
+  Select,
+  Wrap,
+  WrapItem,
 } from '@chakra-ui/react'
 import {
   FiShield,
@@ -37,8 +40,67 @@ import {
   FiUserCheck,
   FiSave,
   FiCheckCircle,
+  FiClock,
 } from 'react-icons/fi'
 import { buildApiPath } from '../contexts/ConfigContext'
+
+export const DEFAULT_AUTH_SESSION_TIMEOUT = 86400 // 24 小时
+export const MIN_AUTH_SESSION_TIMEOUT = 60 // 1 分钟
+export const MAX_AUTH_SESSION_TIMEOUT = 365 * 86400 // 365 天
+
+type DurationUnit = 'seconds' | 'minutes' | 'hours' | 'days'
+
+const DURATION_UNIT_SECONDS: Record<DurationUnit, number> = {
+  seconds: 1,
+  minutes: 60,
+  hours: 3600,
+  days: 86400,
+}
+
+const SESSION_TIMEOUT_PRESETS: Array<{ label: string; seconds: number }> = [
+  { label: '1 小时', seconds: 3600 },
+  { label: '6 小时', seconds: 21600 },
+  { label: '12 小时', seconds: 43200 },
+  { label: '24 小时（推荐）', seconds: 86400 },
+  { label: '7 天', seconds: 604800 },
+  { label: '30 天', seconds: 2592000 },
+]
+
+const decomposeDuration = (
+  seconds: number
+): { amount: number; unit: DurationUnit } => {
+  const safeSeconds =
+    Number.isFinite(seconds) && seconds > 0
+      ? Math.round(seconds)
+      : DEFAULT_AUTH_SESSION_TIMEOUT
+  if (safeSeconds >= 86400 && safeSeconds % 86400 === 0) {
+    return { amount: safeSeconds / 86400, unit: 'days' }
+  }
+  if (safeSeconds >= 3600 && safeSeconds % 3600 === 0) {
+    return { amount: safeSeconds / 3600, unit: 'hours' }
+  }
+  if (safeSeconds >= 60 && safeSeconds % 60 === 0) {
+    return { amount: safeSeconds / 60, unit: 'minutes' }
+  }
+  return { amount: safeSeconds, unit: 'seconds' }
+}
+
+const formatSessionDuration = (seconds: number): string => {
+  const safeSeconds =
+    Number.isFinite(seconds) && seconds > 0
+      ? Math.round(seconds)
+      : DEFAULT_AUTH_SESSION_TIMEOUT
+  const days = Math.floor(safeSeconds / 86400)
+  const hours = Math.floor((safeSeconds % 86400) / 3600)
+  const minutes = Math.floor((safeSeconds % 3600) / 60)
+  const secs = safeSeconds % 60
+  const parts: string[] = []
+  if (days > 0) parts.push(`${days} 天`)
+  if (hours > 0) parts.push(`${hours} 小时`)
+  if (minutes > 0) parts.push(`${minutes} 分钟`)
+  if (secs > 0 || parts.length === 0) parts.push(`${secs} 秒`)
+  return parts.join(' ')
+}
 
 export interface SiteAuthUser {
   username: string
@@ -52,6 +114,7 @@ export interface SiteAccessControlValue {
   auth_webauthn_enabled: boolean
   auth_users: SiteAuthUser[]
   auth_session_timeout: number
+  auth_session_sliding: boolean
   auth_cookie_domain: string
 }
 
@@ -89,7 +152,8 @@ export const defaultSiteAccessControl = (): SiteAccessControlValue => ({
   auth_password_enabled: true,
   auth_webauthn_enabled: false,
   auth_users: [{ username: '', password: '' }],
-  auth_session_timeout: 3600,
+  auth_session_timeout: DEFAULT_AUTH_SESSION_TIMEOUT,
+  auth_session_sliding: true,
   auth_cookie_domain: '',
 })
 
@@ -108,7 +172,8 @@ export const parseSiteAccessControlFromApi = (item: any): SiteAccessControlValue
     auth_password_enabled: item?.auth_password_enabled ?? true,
     auth_webauthn_enabled: item?.auth_webauthn_enabled ?? false,
     auth_users: authUsers,
-    auth_session_timeout: item?.auth_session_timeout || 3600,
+    auth_session_timeout: item?.auth_session_timeout || DEFAULT_AUTH_SESSION_TIMEOUT,
+    auth_session_sliding: item?.auth_session_sliding ?? true,
     auth_cookie_domain: item?.auth_cookie_domain || '',
   }
 }
@@ -132,7 +197,8 @@ export const buildSiteAccessControlPayload = (
     auth_password_enabled: value.auth_password_enabled,
     auth_webauthn_enabled: value.auth_webauthn_enabled,
     auth_users: filteredUsers,
-    auth_session_timeout: value.auth_session_timeout || 3600,
+    auth_session_timeout: value.auth_session_timeout || DEFAULT_AUTH_SESSION_TIMEOUT,
+    auth_session_sliding: value.auth_session_sliding,
     auth_cookie_domain: value.auth_cookie_domain.trim() || fallbackDomain.trim(),
   }
 }
@@ -153,6 +219,15 @@ export const validateSiteAccessControl = (value: SiteAccessControlValue): string
         ? '请至少填写一个有效的用户名和密码'
         : '请至少填写一个访问密码'
     }
+  }
+  if (
+    !Number.isFinite(value.auth_session_timeout) ||
+    value.auth_session_timeout < MIN_AUTH_SESSION_TIMEOUT
+  ) {
+    return `登录有效期不能少于 ${MIN_AUTH_SESSION_TIMEOUT} 秒（1 分钟）`
+  }
+  if (value.auth_session_timeout > MAX_AUTH_SESSION_TIMEOUT) {
+    return '登录有效期不能超过 365 天'
   }
   return null
 }
@@ -235,6 +310,21 @@ const SiteAccessControl: React.FC<SiteAccessControlProps> = ({
     username: string
   } | null>(null)
 
+  const initialDuration = decomposeDuration(value.auth_session_timeout)
+  const [durationUnit, setDurationUnit] = useState<DurationUnit>(initialDuration.unit)
+  const [durationText, setDurationText] = useState<string>(String(initialDuration.amount))
+
+  useEffect(() => {
+    const currentFromInputs = Math.round(
+      Number(durationText) * DURATION_UNIT_SECONDS[durationUnit]
+    )
+    if (currentFromInputs !== value.auth_session_timeout) {
+      const next = decomposeDuration(value.auth_session_timeout)
+      setDurationUnit(next.unit)
+      setDurationText(String(next.amount))
+    }
+  }, [value.auth_session_timeout])
+
   const trimmedDomain = domain.trim()
   const activeMode = deriveAuthMode(value)
 
@@ -286,6 +376,53 @@ const SiteAccessControl: React.FC<SiteAccessControlProps> = ({
     nextVal: SiteAccessControlValue[K]
   ) => {
     onChange({ ...value, [field]: nextVal })
+  }
+
+  const handleSelectTimeoutPreset = (seconds: number) => {
+    const next = decomposeDuration(seconds)
+    setDurationUnit(next.unit)
+    setDurationText(String(next.amount))
+    updateField('auth_session_timeout', seconds)
+  }
+
+  const handleDurationTextChange = (raw: string) => {
+    setDurationText(raw)
+    const parsed = Number(raw)
+    if (Number.isFinite(parsed) && parsed > 0) {
+      const nextSeconds = Math.round(parsed * DURATION_UNIT_SECONDS[durationUnit])
+      if (nextSeconds > 0) {
+        updateField('auth_session_timeout', nextSeconds)
+      }
+    }
+  }
+
+  const handleDurationBlur = () => {
+    const parsed = Number(durationText)
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      const fallback = decomposeDuration(value.auth_session_timeout)
+      setDurationUnit(fallback.unit)
+      setDurationText(String(fallback.amount))
+      return
+    }
+    const clamped = Math.min(
+      MAX_AUTH_SESSION_TIMEOUT,
+      Math.max(MIN_AUTH_SESSION_TIMEOUT, Math.round(parsed * DURATION_UNIT_SECONDS[durationUnit]))
+    )
+    if (clamped !== value.auth_session_timeout) {
+      updateField('auth_session_timeout', clamped)
+    }
+  }
+
+  const handleDurationUnitChange = (nextUnit: DurationUnit) => {
+    setDurationUnit(nextUnit)
+    const parsed = Number(durationText)
+    if (Number.isFinite(parsed) && parsed > 0) {
+      const clamped = Math.min(
+        MAX_AUTH_SESSION_TIMEOUT,
+        Math.max(MIN_AUTH_SESSION_TIMEOUT, Math.round(parsed * DURATION_UNIT_SECONDS[nextUnit]))
+      )
+      updateField('auth_session_timeout', clamped)
+    }
   }
 
   const handleSelectMode = (mode: SiteAuthMode) => {
@@ -959,30 +1096,120 @@ const SiteAccessControl: React.FC<SiteAccessControlProps> = ({
               </Box>
             )}
 
-            {/* 会话设置 */}
-            <SimpleGrid columns={{ base: 1, md: 2 }} spacing={4}>
-              <FormControl>
-                <FormLabel fontSize="sm">会话超时 (秒)</FormLabel>
-                <Input
-                  type="number"
-                  value={value.auth_session_timeout}
-                  onChange={(e) =>
-                    updateField('auth_session_timeout', parseInt(e.target.value, 10) || 3600)
-                  }
-                  min={60}
-                />
-                <FormHelperText>登录后的有效时长，默认 3600 秒（1 小时）</FormHelperText>
-              </FormControl>
-              <FormControl>
-                <FormLabel fontSize="sm">Cookie 域名</FormLabel>
-                <Input
-                  value={value.auth_cookie_domain}
-                  onChange={(e) => updateField('auth_cookie_domain', e.target.value)}
-                  placeholder={trimmedDomain || '.example.com'}
-                />
-                <FormHelperText>留空则默认使用当前站点域名</FormHelperText>
-              </FormControl>
-            </SimpleGrid>
+            {/* 登录有效期与会话设置 */}
+            <Box p={4} borderWidth="1px" borderRadius="md" bg="gray.50">
+              <VStack spacing={4} align="stretch">
+                <Flex justify="space-between" align="center" wrap="wrap" gap={2}>
+                  <HStack spacing={2}>
+                    <Icon as={FiClock} color="blue.500" />
+                    <Text fontWeight="semibold" fontSize="sm">
+                      登录有效期与自动续期
+                    </Text>
+                  </HStack>
+                  <HStack spacing={2} wrap="wrap">
+                    <Badge colorScheme="blue" px={2} py={0.5} borderRadius="md">
+                      当前有效期：{formatSessionDuration(value.auth_session_timeout)}
+                    </Badge>
+                    <Badge
+                      colorScheme={value.auth_session_sliding ? 'green' : 'gray'}
+                      px={2}
+                      py={0.5}
+                      borderRadius="md"
+                    >
+                      {value.auth_session_sliding ? '有请求自动续期' : '固定时长过期'}
+                    </Badge>
+                  </HStack>
+                </Flex>
+
+                <FormControl>
+                  <FormLabel fontSize="sm" mb={2}>
+                    快速选择登录有效期
+                  </FormLabel>
+                  <Wrap spacing={2}>
+                    {SESSION_TIMEOUT_PRESETS.map((preset) => {
+                      const active = value.auth_session_timeout === preset.seconds
+                      return (
+                        <WrapItem key={preset.seconds}>
+                          <Button
+                            size="xs"
+                            variant={active ? 'solid' : 'outline'}
+                            colorScheme={active ? 'blue' : 'gray'}
+                            bg={active ? undefined : 'white'}
+                            onClick={() => handleSelectTimeoutPreset(preset.seconds)}
+                          >
+                            {preset.label}
+                          </Button>
+                        </WrapItem>
+                      )
+                    })}
+                  </Wrap>
+                </FormControl>
+
+                <SimpleGrid columns={{ base: 1, md: 2 }} spacing={4}>
+                  <FormControl>
+                    <FormLabel fontSize="sm">自定义登录有效期</FormLabel>
+                    <HStack spacing={2}>
+                      <Input
+                        type="number"
+                        bg="white"
+                        value={durationText}
+                        onChange={(e) => handleDurationTextChange(e.target.value)}
+                        onBlur={handleDurationBlur}
+                        min={1}
+                        step={1}
+                      />
+                      <Select
+                        bg="white"
+                        w="120px"
+                        flexShrink={0}
+                        value={durationUnit}
+                        onChange={(e) => handleDurationUnitChange(e.target.value as DurationUnit)}
+                      >
+                        <option value="minutes">分钟</option>
+                        <option value="hours">小时</option>
+                        <option value="days">天</option>
+                        <option value="seconds">秒</option>
+                      </Select>
+                    </HStack>
+                    <FormHelperText>
+                      默认 24 小时（86400 秒），支持 1 分钟至 365 天（当前 {value.auth_session_timeout} 秒）
+                    </FormHelperText>
+                  </FormControl>
+
+                  <FormControl>
+                    <FormLabel fontSize="sm">Cookie 域名</FormLabel>
+                    <Input
+                      bg="white"
+                      value={value.auth_cookie_domain}
+                      onChange={(e) => updateField('auth_cookie_domain', e.target.value)}
+                      placeholder={trimmedDomain || '.example.com'}
+                    />
+                    <FormHelperText>留空则默认使用当前站点域名</FormHelperText>
+                  </FormControl>
+                </SimpleGrid>
+
+                <Box p={3} bg="white" borderWidth="1px" borderRadius="md" borderColor="gray.200">
+                  <HStack justify="space-between" align="flex-start" spacing={4}>
+                    <Box>
+                      <FormLabel mb={0.5} fontSize="sm" fontWeight="medium">
+                        有请求时自动刷新登录有效期（滑动过期）
+                      </FormLabel>
+                      <Text fontSize="xs" color="gray.600">
+                        {value.auth_session_sliding
+                          ? `已开启：只要在 ${formatSessionDuration(value.auth_session_timeout)} 内有任意访问请求，登录状态和浏览器 Cookie 会自动再往后顺延 ${formatSessionDuration(value.auth_session_timeout)}；连续无请求超过该时长后才需重新登录。`
+                          : `已关闭：采用固定过期时间，登录满 ${formatSessionDuration(value.auth_session_timeout)} 后无论是否持续访问都需要重新登录。`}
+                      </Text>
+                    </Box>
+                    <Switch
+                      mt={0.5}
+                      colorScheme="blue"
+                      isChecked={value.auth_session_sliding}
+                      onChange={(e) => updateField('auth_session_sliding', e.target.checked)}
+                    />
+                  </HStack>
+                </Box>
+              </VStack>
+            </Box>
           </VStack>
         )}
       </VStack>

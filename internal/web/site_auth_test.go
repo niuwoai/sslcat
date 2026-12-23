@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/sirupsen/logrus"
@@ -27,12 +28,34 @@ func TestSiteAuthConfigNormalizeAndValidate(t *testing.T) {
 		if err := cfg.NormalizeAndValidate(); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if !cfg.IsRequireUsername() || !cfg.IsPasswordEnabled() || cfg.IsWebAuthnEnabled() {
-			t.Fatalf("unexpected effective flags: reqUser=%v pwd=%v webauthn=%v",
-				cfg.IsRequireUsername(), cfg.IsPasswordEnabled(), cfg.IsWebAuthnEnabled())
+		if !cfg.IsRequireUsername() || !cfg.IsPasswordEnabled() || cfg.IsWebAuthnEnabled() || !cfg.IsSessionSliding() {
+			t.Fatalf("unexpected effective flags: reqUser=%v pwd=%v webauthn=%v sliding=%v",
+				cfg.IsRequireUsername(), cfg.IsPasswordEnabled(), cfg.IsWebAuthnEnabled(), cfg.IsSessionSliding())
 		}
-		if cfg.AuthSessionTimeout != 3600 || cfg.AuthCookieDomain != "app.example.com" {
+		if cfg.AuthSessionTimeout != config.DefaultSiteAuthSessionTimeout || cfg.AuthCookieDomain != "app.example.com" {
 			t.Fatalf("defaults not applied: timeout=%d cookieDomain=%q", cfg.AuthSessionTimeout, cfg.AuthCookieDomain)
+		}
+	})
+
+	t.Run("session timeout bounds validated", func(t *testing.T) {
+		tooShort := &config.SiteAuthConfig{
+			Domain:             "short.example.com",
+			AuthEnabled:        true,
+			AuthUsers:          []config.ProxyAuthUser{{Username: "alice", Password: "secret"}},
+			AuthSessionTimeout: 30,
+		}
+		if err := tooShort.NormalizeAndValidate(); err == nil {
+			t.Fatal("expected error for timeout below minimum")
+		}
+
+		tooLong := &config.SiteAuthConfig{
+			Domain:             "long.example.com",
+			AuthEnabled:        true,
+			AuthUsers:          []config.ProxyAuthUser{{Username: "alice", Password: "secret"}},
+			AuthSessionTimeout: config.MaxSiteAuthSessionTimeout + 1,
+		}
+		if err := tooLong.NormalizeAndValidate(); err == nil {
+			t.Fatal("expected error for timeout above maximum")
 		}
 	})
 
@@ -474,7 +497,7 @@ func TestSiteAuthQuickSaveAPI(t *testing.T) {
 		t.Fatalf("generate token: %v", err)
 	}
 
-	// Switch to fingerprint-only without username
+	// Switch to fingerprint-only without username, custom timeout & sliding flag
 	payload, _ := json.Marshal(map[string]interface{}{
 		"site_type":             "proxy",
 		"domain":                "imac.83d.me",
@@ -483,7 +506,8 @@ func TestSiteAuthQuickSaveAPI(t *testing.T) {
 		"auth_password_enabled": false,
 		"auth_webauthn_enabled": true,
 		"auth_users":            []interface{}{},
-		"auth_session_timeout":  3600,
+		"auth_session_timeout":  7200,
+		"auth_session_sliding":  false,
 		"auth_cookie_domain":    "imac.83d.me",
 	})
 	req := httptest.NewRequest(http.MethodPut, "/sslcat-panel/api/site-auth/config", bytes.NewReader(payload))
@@ -517,9 +541,12 @@ func TestSiteAuthQuickSaveAPI(t *testing.T) {
 		t.Fatalf("reload config from disk: %v", err)
 	}
 	reloadedAuth := reloaded.Proxy.Rules[0].AccessControlConfig()
-	if reloadedAuth.IsRequireUsername() || reloadedAuth.IsPasswordEnabled() || !reloadedAuth.IsWebAuthnEnabled() {
-		t.Fatalf("reloaded config lost explicit false flags: reqUser=%v pwd=%v webauthn=%v",
-			reloadedAuth.IsRequireUsername(), reloadedAuth.IsPasswordEnabled(), reloadedAuth.IsWebAuthnEnabled())
+	if reloadedAuth.IsRequireUsername() || reloadedAuth.IsPasswordEnabled() || !reloadedAuth.IsWebAuthnEnabled() || reloadedAuth.IsSessionSliding() {
+		t.Fatalf("reloaded config lost explicit false flags: reqUser=%v pwd=%v webauthn=%v sliding=%v",
+			reloadedAuth.IsRequireUsername(), reloadedAuth.IsPasswordEnabled(), reloadedAuth.IsWebAuthnEnabled(), reloadedAuth.IsSessionSliding())
+	}
+	if reloadedAuth.AuthSessionTimeout != 7200 {
+		t.Fatalf("expected reloaded timeout=7200, got %d", reloadedAuth.AuthSessionTimeout)
 	}
 
 	// Non-existent site returns 404
@@ -539,4 +566,170 @@ func TestSiteAuthQuickSaveAPI(t *testing.T) {
 	if missingRec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for missing site, got %d", missingRec.Code)
 	}
+}
+
+func TestSiteAuthSlidingSessionRenewalAndFixedExpiry(t *testing.T) {
+	baseTime := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	currentTime := baseTime
+
+	mgr := NewProxyAuthManager(logrus.New())
+	mgr.nowFunc = func() time.Time { return currentTime }
+
+	t.Run("sliding session extends expiry and refreshes cookie on activity", func(t *testing.T) {
+		currentTime = baseTime
+		authCfg := &config.SiteAuthConfig{
+			Domain:             "sliding.example.com",
+			AuthEnabled:        true,
+			AuthSessionTimeout: 3600, // 1 hour
+			AuthSessionSliding: config.BoolPtr(true),
+			AuthCookieDomain:   "sliding.example.com",
+		}
+
+		loginRec := httptest.NewRecorder()
+		loginReq := httptest.NewRequest(http.MethodPost, "https://sliding.example.com/", nil)
+		sess := mgr.CreateSiteSession(loginRec, loginReq, authCfg, "alice")
+		cookies := loginRec.Result().Cookies()
+		if len(cookies) != 1 || cookies[0].MaxAge != 3600 {
+			t.Fatalf("expected initial cookie with MaxAge=3600, got %+v", cookies)
+		}
+		sessionCookie := cookies[0]
+
+		// T + 10s: valid, server expiry extended, but cookie refresh is throttled
+		currentTime = baseTime.Add(10 * time.Second)
+		req1 := httptest.NewRequest(http.MethodGet, "https://sliding.example.com/a", nil)
+		req1.AddCookie(sessionCookie)
+		rec1 := httptest.NewRecorder()
+		if !mgr.CheckAndRefreshSiteAuth(rec1, req1, authCfg) {
+			t.Fatal("expected request at T+10s to pass")
+		}
+		if len(rec1.Result().Cookies()) != 0 {
+			t.Fatalf("expected throttled cookie refresh at T+10s, got %+v", rec1.Result().Cookies())
+		}
+
+		// T + 50m: valid, expiry extended to T+110m AND Set-Cookie refreshed
+		currentTime = baseTime.Add(50 * time.Minute)
+		req2 := httptest.NewRequest(http.MethodGet, "https://sliding.example.com/b", nil)
+		req2.AddCookie(sessionCookie)
+		rec2 := httptest.NewRecorder()
+		if !mgr.CheckAndRefreshSiteAuth(rec2, req2, authCfg) {
+			t.Fatal("expected request at T+50m to pass")
+		}
+		refreshedCookies := rec2.Result().Cookies()
+		if len(refreshedCookies) != 1 || refreshedCookies[0].MaxAge != 3600 {
+			t.Fatalf("expected refreshed cookie at T+50m with MaxAge=3600, got %+v", refreshedCookies)
+		}
+		expectedExpiry := currentTime.Add(time.Hour)
+		if !sess.ExpiresAt.Equal(expectedExpiry) {
+			t.Fatalf("expected session ExpiresAt=%v, got %v", expectedExpiry, sess.ExpiresAt)
+		}
+
+		// T + 105m (45m past original 1h expiry, 55m since last request): still valid!
+		currentTime = baseTime.Add(105 * time.Minute)
+		req3 := httptest.NewRequest(http.MethodGet, "https://sliding.example.com/c", nil)
+		req3.AddCookie(refreshedCookies[0])
+		rec3 := httptest.NewRecorder()
+		if !mgr.CheckAndRefreshSiteAuth(rec3, req3, authCfg) {
+			t.Fatal("expected request at T+105m to remain valid due to sliding renewal")
+		}
+		if len(rec3.Result().Cookies()) != 1 {
+			t.Fatal("expected Set-Cookie refresh at T+105m")
+		}
+
+		// Admin updates timeout to 24h while session is active -> next request refreshes immediately
+		authCfg.AuthSessionTimeout = 86400
+		currentTime = baseTime.Add(105*time.Minute + 5*time.Second)
+		req4 := httptest.NewRequest(http.MethodGet, "https://sliding.example.com/d", nil)
+		req4.AddCookie(refreshedCookies[0])
+		rec4 := httptest.NewRecorder()
+		if !mgr.CheckAndRefreshSiteAuth(rec4, req4, authCfg) {
+			t.Fatal("expected request after timeout config change to pass")
+		}
+		updatedCookies := rec4.Result().Cookies()
+		if len(updatedCookies) != 1 || updatedCookies[0].MaxAge != 86400 {
+			t.Fatalf("expected immediate cookie refresh with new MaxAge=86400, got %+v", updatedCookies)
+		}
+
+		// Idle for > 24h -> session expires
+		currentTime = currentTime.Add(24*time.Hour + time.Second)
+		req5 := httptest.NewRequest(http.MethodGet, "https://sliding.example.com/e", nil)
+		req5.AddCookie(updatedCookies[0])
+		rec5 := httptest.NewRecorder()
+		if mgr.CheckAndRefreshSiteAuth(rec5, req5, authCfg) {
+			t.Fatal("expected session to expire after exceeding idle timeout")
+		}
+	})
+
+	t.Run("non-sliding session expires at fixed deadline", func(t *testing.T) {
+		currentTime = baseTime
+		authCfg := &config.SiteAuthConfig{
+			Domain:             "fixed.example.com",
+			AuthEnabled:        true,
+			AuthSessionTimeout: 3600,
+			AuthSessionSliding: config.BoolPtr(false),
+			AuthCookieDomain:   "fixed.example.com",
+		}
+
+		loginRec := httptest.NewRecorder()
+		loginReq := httptest.NewRequest(http.MethodPost, "https://fixed.example.com/", nil)
+		mgr.CreateSiteSession(loginRec, loginReq, authCfg, "bob")
+		sessionCookie := loginRec.Result().Cookies()[0]
+
+		// Active at T + 50m -> allowed, but NO cookie refresh
+		currentTime = baseTime.Add(50 * time.Minute)
+		req1 := httptest.NewRequest(http.MethodGet, "https://fixed.example.com/a", nil)
+		req1.AddCookie(sessionCookie)
+		rec1 := httptest.NewRecorder()
+		if !mgr.CheckAndRefreshSiteAuth(rec1, req1, authCfg) {
+			t.Fatal("expected request at T+50m to pass")
+		}
+		if len(rec1.Result().Cookies()) != 0 {
+			t.Fatalf("non-sliding session must not refresh cookie, got %+v", rec1.Result().Cookies())
+		}
+
+		// T + 61m -> expired even though user was active 11m ago
+		currentTime = baseTime.Add(61 * time.Minute)
+		req2 := httptest.NewRequest(http.MethodGet, "https://fixed.example.com/b", nil)
+		req2.AddCookie(sessionCookie)
+		rec2 := httptest.NewRecorder()
+		if mgr.CheckAndRefreshSiteAuth(rec2, req2, authCfg) {
+			t.Fatal("expected fixed-expiry session to expire at T+61m")
+		}
+	})
+
+	t.Run("sessions persist across manager restarts", func(t *testing.T) {
+		currentTime = baseTime
+		storagePath := filepath.Join(t.TempDir(), "proxy_auth_sessions.json")
+		authCfg := &config.SiteAuthConfig{
+			Domain:             "persist.example.com",
+			AuthEnabled:        true,
+			AuthSessionTimeout: 86400,
+			AuthSessionSliding: config.BoolPtr(true),
+			AuthCookieDomain:   "persist.example.com",
+		}
+
+		mgr1 := NewProxyAuthManager(logrus.New())
+		mgr1.nowFunc = func() time.Time { return currentTime }
+		mgr1.SetStoragePath(storagePath)
+
+		loginRec := httptest.NewRecorder()
+		loginReq := httptest.NewRequest(http.MethodPost, "https://persist.example.com/", nil)
+		mgr1.CreateSiteSession(loginRec, loginReq, authCfg, "carol")
+		sessionCookie := loginRec.Result().Cookies()[0]
+
+		// Simulate restart 2 hours later
+		currentTime = baseTime.Add(2 * time.Hour)
+		mgr2 := NewProxyAuthManager(logrus.New())
+		mgr2.nowFunc = func() time.Time { return currentTime }
+		mgr2.SetStoragePath(storagePath)
+
+		req := httptest.NewRequest(http.MethodGet, "https://persist.example.com/dashboard", nil)
+		req.AddCookie(sessionCookie)
+		rec := httptest.NewRecorder()
+		if !mgr2.CheckAndRefreshSiteAuth(rec, req, authCfg) {
+			t.Fatal("expected persisted session to remain valid after restart")
+		}
+		if len(rec.Result().Cookies()) != 1 || rec.Result().Cookies()[0].MaxAge != 86400 {
+			t.Fatalf("expected first request after restart to refresh cookie, got %+v", rec.Result().Cookies())
+		}
+	})
 }
