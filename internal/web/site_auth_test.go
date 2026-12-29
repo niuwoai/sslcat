@@ -176,6 +176,81 @@ func TestSiteAuthPasswordOnlyLoginFlow(t *testing.T) {
 	}
 }
 
+func siteAuthTestHasWebAuthnLoginButton(htmlBody string) bool {
+	rest := htmlBody
+	for {
+		idx := strings.Index(rest, "<button")
+		if idx == -1 {
+			return false
+		}
+		after := rest[idx+len("<button"):]
+		if len(after) > 0 && (after[0] == '>' || after[0] == '/' || after[0] == ' ' || after[0] == '\t' || after[0] == '\n' || after[0] == '\r') {
+			if end := strings.IndexByte(after, '>'); end != -1 {
+				tag := after[:end]
+				if siteAuthTestButtonTagHasAttr(tag, "id", "webauthn-btn") &&
+					siteAuthTestButtonTagHasAttr(tag, "onclick", "startWebAuthnLogin()") &&
+					siteAuthTestButtonTagHasAttr(tag, "type", "button") {
+					return true
+				}
+			}
+		}
+		rest = after
+	}
+}
+
+func siteAuthTestButtonTagHasAttr(attrs, name, value string) bool {
+	for i := 0; i < len(attrs); {
+		for i < len(attrs) && (attrs[i] == ' ' || attrs[i] == '\t' || attrs[i] == '\n' || attrs[i] == '\r' || attrs[i] == '/') {
+			i++
+		}
+		if i >= len(attrs) {
+			return false
+		}
+		start := i
+		for i < len(attrs) && attrs[i] != '=' && attrs[i] != ' ' && attrs[i] != '\t' && attrs[i] != '\n' && attrs[i] != '\r' && attrs[i] != '/' {
+			i++
+		}
+		attrName := attrs[start:i]
+		for i < len(attrs) && (attrs[i] == ' ' || attrs[i] == '\t' || attrs[i] == '\n' || attrs[i] == '\r') {
+			i++
+		}
+		if i >= len(attrs) || attrs[i] != '=' {
+			continue
+		}
+		i++
+		for i < len(attrs) && (attrs[i] == ' ' || attrs[i] == '\t' || attrs[i] == '\n' || attrs[i] == '\r') {
+			i++
+		}
+		if i >= len(attrs) {
+			return false
+		}
+		var attrValue string
+		if attrs[i] == '"' || attrs[i] == '\'' {
+			quote := attrs[i]
+			i++
+			valStart := i
+			for i < len(attrs) && attrs[i] != quote {
+				i++
+			}
+			if i >= len(attrs) {
+				return false
+			}
+			attrValue = attrs[valStart:i]
+			i++
+		} else {
+			valStart := i
+			for i < len(attrs) && attrs[i] != ' ' && attrs[i] != '\t' && attrs[i] != '\n' && attrs[i] != '\r' && attrs[i] != '/' {
+				i++
+			}
+			attrValue = attrs[valStart:i]
+		}
+		if strings.EqualFold(attrName, name) && attrValue == value {
+			return true
+		}
+	}
+	return false
+}
+
 func TestSiteAuthFingerprintLoginPages(t *testing.T) {
 	mgr := NewProxyAuthManager(logrus.New())
 
@@ -200,6 +275,9 @@ func TestSiteAuthFingerprintLoginPages(t *testing.T) {
 		if !strings.Contains(body, "startWebAuthnLogin") {
 			t.Fatal("expected WebAuthn login button/script")
 		}
+		if !siteAuthTestHasWebAuthnLoginButton(body) {
+			t.Fatal("expected actual WebAuthn login button with id=\"webauthn-btn\", onclick=\"startWebAuthnLogin()\", and type=\"button\"")
+		}
 	})
 
 	t.Run("fingerprint only without username", func(t *testing.T) {
@@ -222,6 +300,9 @@ func TestSiteAuthFingerprintLoginPages(t *testing.T) {
 		}
 		if !strings.Contains(body, "startWebAuthnLogin") || !strings.Contains(body, "requireUsername = false") {
 			t.Fatal("expected usernameless WebAuthn login script")
+		}
+		if !siteAuthTestHasWebAuthnLoginButton(body) {
+			t.Fatal("expected actual WebAuthn login button with id=\"webauthn-btn\", onclick=\"startWebAuthnLogin()\", and type=\"button\"")
 		}
 	})
 }
