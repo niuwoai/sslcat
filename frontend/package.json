@@ -1,7 +1,7 @@
 {
   "name": "sslcat-frontend",
   "private": true,
-  "version": "2.5.103",
+  "version": "2.5.104",
   "packageManager": "yarn@4.15.0",
   "type": "module",
   "scripts": {

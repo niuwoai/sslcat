@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.104] - 2027-01-03
+
+### Added
+
+- 代理站点新增站点级未匹配响应策略（`unmatched_behavior` / `unmatched_redirect_url`），支持独立覆盖全局 `proxy.unmatched_behavior`（支持 `404`/`503`/`502`/`302`/`blank`，省略或 `inherit` 继承全局），未命中路径由 SSLcat 直接拦截返回，不触达后端、不弹登录页、不回落通配域名。
+- MCP 工具（`site_add`、`site_update`、`site_list`、`proxy_route_list`）、CLI（`proxy add`/`update`/`list`/`show`）与 Web API（`/api/proxy/rule`）全面同步支持 `path_prefixes`、`path_exact`、`unmatched_behavior` 与 `path_prefix_rules` 的原子配置、严格校验（区分省略/更新/显式清除）、持久化与失败回滚。
+- 代理运行时接入 `PathPrefixRules` 子路由分流（最长前缀优先，同长度精确优先）与精确域名优先于通配域名匹配，并对启用路径白名单的请求执行 Fail-Closed 异常路径拦截（拒绝 `%2f`/`%2e`/`%5c`/`%00`、`.`/`..`、`\`、`//` 绕过）。
+- Web 管理台单站点详情页与新增/编辑页新增 SVG 可视化 **站点流量分流走向图**（`SiteRoutingFlowDiagram`），支持实时预览全链路分流规则并内置交互式路径模拟试算。
+- 新增路由优先级与路径白名单说明文档（`docs/zh/configuration/proxy-path-routing.md`）及覆盖配置、MCP、CLI、Web 端到端代理转发的自动化测试（含 #21 登录页指纹模式回归测试）。
+
 ## [2.5.103] - 2026-12-23
 
 ### Added
