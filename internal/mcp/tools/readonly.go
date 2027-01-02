@@ -217,15 +217,21 @@ type siteListArgs struct {
 }
 
 type siteSummary struct {
-	Domain      string   `json:"domain"`
-	Enabled     bool     `json:"enabled"`
-	SSLOnly     bool     `json:"ssl_only"`
-	Backends    []string `json:"backends"`
-	WAFEnabled  *bool    `json:"waf_enabled,omitempty"`
-	HasCert     bool     `json:"has_cert"`
-	BotEnabled  bool     `json:"bot_detection_enabled"`
-	HTTP2       *bool    `json:"http2_enabled,omitempty"`
-	HealthCheck bool     `json:"health_check_enabled"`
+	Domain                     string   `json:"domain"`
+	Enabled                    bool     `json:"enabled"`
+	SSLOnly                    bool     `json:"ssl_only"`
+	Backends                   []string `json:"backends"`
+	PathPrefixes               []string `json:"path_prefixes,omitempty"`
+	PathExact                  bool     `json:"path_exact"`
+	UnmatchedBehavior          string   `json:"unmatched_behavior,omitempty"`
+	UnmatchedRedirectURL       string   `json:"unmatched_redirect_url,omitempty"`
+	EffectiveUnmatchedBehavior string   `json:"effective_unmatched_behavior"`
+	PathPrefixRulesCount       int      `json:"path_prefix_rules_count,omitempty"`
+	WAFEnabled                 *bool    `json:"waf_enabled,omitempty"`
+	HasCert                    bool     `json:"has_cert"`
+	BotEnabled                 bool     `json:"bot_detection_enabled"`
+	HTTP2                      *bool    `json:"http2_enabled,omitempty"`
+	HealthCheck                bool     `json:"health_check_enabled"`
 }
 
 func siteListTool(d *Deps) *mcp.Tool {
@@ -255,15 +261,21 @@ func siteListTool(d *Deps) *mcp.Tool {
 					continue
 				}
 				out = append(out, siteSummary{
-					Domain:      r.Domain,
-					Enabled:     r.Enabled,
-					SSLOnly:     r.SSLOnly,
-					Backends:    summarizeBackends(r),
-					WAFEnabled:  r.WAFEnabled,
-					HasCert:     d.SSL != nil && d.SSL.HasValidCertificate(r.Domain),
-					BotEnabled:  r.BotDetectionEnabled,
-					HTTP2:       r.HTTP2Enabled,
-					HealthCheck: r.HealthCheckEnabled,
+					Domain:                     r.Domain,
+					Enabled:                    r.Enabled,
+					SSLOnly:                    r.SSLOnly,
+					Backends:                   summarizeBackends(r),
+					PathPrefixes:               r.PathPrefixes,
+					PathExact:                  r.PathExact,
+					UnmatchedBehavior:          r.UnmatchedBehavior,
+					UnmatchedRedirectURL:       r.UnmatchedRedirectURL,
+					EffectiveUnmatchedBehavior: r.EffectiveUnmatchedBehavior(cfg.Proxy.UnmatchedBehavior),
+					PathPrefixRulesCount:       len(r.PathPrefixRules),
+					WAFEnabled:                 r.WAFEnabled,
+					HasCert:                    d.SSL != nil && d.SSL.HasValidCertificate(r.Domain),
+					BotEnabled:                 r.BotDetectionEnabled,
+					HTTP2:                      r.HTTP2Enabled,
+					HealthCheck:                r.HealthCheckEnabled,
 				})
 			}
 			return mcp.TextResult(map[string]any{
@@ -377,19 +389,23 @@ type proxyRouteListArgs struct {
 }
 
 type proxyRouteDetail struct {
-	Domain          string           `json:"domain"`
-	Enabled         bool             `json:"enabled"`
-	SSLOnly         bool             `json:"ssl_only"`
-	Backends        []map[string]any `json:"backends"`
-	PathPrefixes    []string         `json:"path_prefixes,omitempty"`
-	PathPrefixRules []map[string]any `json:"path_prefix_rules,omitempty"`
-	HealthCheck     map[string]any   `json:"health_check,omitempty"`
-	SessionAffinity map[string]any   `json:"session_affinity,omitempty"`
-	WAFEnabled      *bool            `json:"waf_enabled,omitempty"`
-	Bot             map[string]any   `json:"bot_detection,omitempty"`
-	Timeouts        map[string]any   `json:"timeouts,omitempty"`
-	GitDeploy       map[string]any   `json:"git_deploy,omitempty"`
-	Extra           map[string]any   `json:"extra,omitempty"`
+	Domain                     string           `json:"domain"`
+	Enabled                    bool             `json:"enabled"`
+	SSLOnly                    bool             `json:"ssl_only"`
+	Backends                   []map[string]any `json:"backends"`
+	PathPrefixes               []string         `json:"path_prefixes,omitempty"`
+	PathExact                  bool             `json:"path_exact"`
+	UnmatchedBehavior          string           `json:"unmatched_behavior,omitempty"`
+	UnmatchedRedirectURL       string           `json:"unmatched_redirect_url,omitempty"`
+	EffectiveUnmatchedBehavior string           `json:"effective_unmatched_behavior"`
+	PathPrefixRules            []map[string]any `json:"path_prefix_rules,omitempty"`
+	HealthCheck                map[string]any   `json:"health_check,omitempty"`
+	SessionAffinity            map[string]any   `json:"session_affinity,omitempty"`
+	WAFEnabled                 *bool            `json:"waf_enabled,omitempty"`
+	Bot                        map[string]any   `json:"bot_detection,omitempty"`
+	Timeouts                   map[string]any   `json:"timeouts,omitempty"`
+	GitDeploy                  map[string]any   `json:"git_deploy,omitempty"`
+	Extra                      map[string]any   `json:"extra,omitempty"`
 }
 
 func proxyRouteListTool(d *Deps) *mcp.Tool {
@@ -415,7 +431,7 @@ func proxyRouteListTool(d *Deps) *mcp.Tool {
 				if p.Domain != "" && r.Domain != p.Domain {
 					continue
 				}
-				out = append(out, buildRouteDetail(r))
+				out = append(out, buildRouteDetail(r, cfg.Proxy.UnmatchedBehavior))
 			}
 			return mcp.TextResult(map[string]any{
 				"total":                           len(out),
@@ -428,7 +444,7 @@ func proxyRouteListTool(d *Deps) *mcp.Tool {
 	}
 }
 
-func buildRouteDetail(r *config.ProxyRule) proxyRouteDetail {
+func buildRouteDetail(r *config.ProxyRule, globalUnmatched string) proxyRouteDetail {
 	backends := []map[string]any{}
 	for _, b := range r.GetEffectiveBackends() {
 		backends = append(backends, map[string]any{
@@ -451,13 +467,17 @@ func buildRouteDetail(r *config.ProxyRule) proxyRouteDetail {
 		})
 	}
 	d := proxyRouteDetail{
-		Domain:          r.Domain,
-		Enabled:         r.Enabled,
-		SSLOnly:         r.SSLOnly,
-		Backends:        backends,
-		PathPrefixes:    r.PathPrefixes,
-		PathPrefixRules: pathRules,
-		WAFEnabled:      r.WAFEnabled,
+		Domain:                     r.Domain,
+		Enabled:                    r.Enabled,
+		SSLOnly:                    r.SSLOnly,
+		Backends:                   backends,
+		PathPrefixes:               r.PathPrefixes,
+		PathExact:                  r.PathExact,
+		UnmatchedBehavior:          r.UnmatchedBehavior,
+		UnmatchedRedirectURL:       r.UnmatchedRedirectURL,
+		EffectiveUnmatchedBehavior: r.EffectiveUnmatchedBehavior(globalUnmatched),
+		PathPrefixRules:            pathRules,
+		WAFEnabled:                 r.WAFEnabled,
 	}
 	if r.HealthCheckEnabled {
 		d.HealthCheck = map[string]any{

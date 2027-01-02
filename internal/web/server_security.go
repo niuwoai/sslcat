@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"github.com/xurenlu/sslcat/internal/config"
 	"github.com/xurenlu/sslcat/internal/security"
@@ -183,34 +184,94 @@ func (s *Server) proxyMiddleware(w http.ResponseWriter, r *http.Request) bool {
 
 	rule := s.proxyManager.GetProxyConfig(host)
 	if rule != nil && rule.Enabled {
-		if !rule.MatchesPath(r.URL.Path) {
-			s.log.Debugf("Request path %s does not match any prefix for domain %s", r.URL.Path, host)
-		} else {
-			s.log.Debugf("Request path %s matches prefix for domain %s", r.URL.Path, host)
-			if s.statisticsCollector != nil {
-				w = newProxyRecordingWriter(w, r, s.statisticsCollector)
-			}
-			if rule.SSLOnly && r.TLS == nil {
-				if net.ParseIP(host) != nil || host == "localhost" || strings.HasPrefix(host, "127.") || strings.HasPrefix(host, "::1") {
-					s.log.Debugf("SSL-only rule ignored for local IP/hostname: %s", host)
-				} else {
-					if s.hasValidCertificate(host) {
-						target := "https://" + host + r.URL.RequestURI()
-						s.log.Warnf("SSL-only rule, redirecting http->https for host=%s", host)
-						http.Redirect(w, r, target, http.StatusMovedPermanently)
-						return true
-					}
-					s.log.Debugf("SSL-only rule ignored for %s: no valid certificate found", host)
-				}
-			}
-			s.ProxyRequestWithAuth(w, r, rule)
+		// 1. 站点级路径白名单闸门（fail-closed：拒绝编码斜杠/点段/反斜杠/重复斜杠）
+		if !rule.MatchesRequest(r) {
+			s.log.Debugf("Request path %s does not match site path whitelist for domain %s", r.URL.Path, host)
+			s.writeUnmatchedResponse(
+				w,
+				r,
+				host,
+				rule.EffectiveUnmatchedBehavior(cfg.Proxy.UnmatchedBehavior),
+				rule.EffectiveUnmatchedRedirectURL(cfg.Proxy.UnmatchedRedirectURL),
+			)
 			return true
 		}
+
+		s.log.Debugf("Request path %s matches site rule for domain %s", r.URL.Path, host)
+		if s.statisticsCollector != nil {
+			w = newProxyRecordingWriter(w, r, s.statisticsCollector)
+		}
+		if rule.SSLOnly && r.TLS == nil {
+			if net.ParseIP(host) != nil || host == "localhost" || strings.HasPrefix(host, "127.") || strings.HasPrefix(host, "::1") {
+				s.log.Debugf("SSL-only rule ignored for local IP/hostname: %s", host)
+			} else {
+				if s.hasValidCertificate(host) {
+					target := "https://" + host + r.URL.RequestURI()
+					s.log.Warnf("SSL-only rule, redirecting http->https for host=%s", host)
+					http.Redirect(w, r, target, http.StatusMovedPermanently)
+					return true
+				}
+				s.log.Debugf("SSL-only rule ignored for %s: no valid certificate found", host)
+			}
+		}
+
+		// 2. 子路由分流（PathPrefixRules 优先于站点默认后端；无命中时回落至默认后端）
+		effectiveRule, subRouteMatched, hasEnabledSubBackend := resolveEffectiveProxyRule(rule, r)
+		if subRouteMatched && !hasEnabledSubBackend {
+			s.log.Warnf("No enabled backend for matched path-prefix rule on %s (path=%s)", host, r.URL.Path)
+			http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
+			return true
+		}
+		s.ProxyRequestWithAuth(w, r, effectiveRule)
+		return true
 	}
 
-	switch cfg.Proxy.UnmatchedBehavior {
+	s.writeUnmatchedResponse(w, r, host, cfg.Proxy.UnmatchedBehavior, cfg.Proxy.UnmatchedRedirectURL)
+	return true
+}
+
+var subRouteRR uint64
+
+// resolveEffectiveProxyRule 在通过站点级路径白名单后，检查 PathPrefixRules 是否命中。
+// 若命中某条启用的子路由规则，则基于父规则构造临时单后端 ProxyRule（保留父规则的认证、头、超时等配置，
+// 并使用子路由的后端，避免与域名级 loadBalancers 缓存键冲突）。
+func resolveEffectiveProxyRule(rule *config.ProxyRule, r *http.Request) (*config.ProxyRule, bool, bool) {
+	if rule == nil || len(rule.PathPrefixRules) == 0 {
+		return rule, false, true
+	}
+	subRule, _ := rule.MatchPathPrefixRuleRequest(r)
+	if subRule == nil {
+		return rule, false, true
+	}
+	var enabledBackends []config.ProxyBackend
+	for _, b := range subRule.Backends {
+		if b.Enabled {
+			enabledBackends = append(enabledBackends, b)
+		}
+	}
+	if len(enabledBackends) == 0 {
+		return rule, true, false
+	}
+	idx := int(atomic.AddUint64(&subRouteRR, 1)-1) % len(enabledBackends)
+	selected := enabledBackends[idx]
+
+	derived := *rule
+	derived.Backends = []config.ProxyBackend{selected}
+	derived.Target = selected.Host
+	derived.Port = selected.Port
+	derived.LoadBalancerBackends = nil
+	derived.LoadBalancerEnabled = false
+	if subRule.LoadBalancerAlgorithm != "" {
+		derived.LoadBalancerAlgorithm = subRule.LoadBalancerAlgorithm
+	}
+	return &derived, true, true
+}
+
+// writeUnmatchedResponse 输出未命中代理规则或站点路径白名单时的响应（不触达后端、不弹登录页）。
+func (s *Server) writeUnmatchedResponse(w http.ResponseWriter, r *http.Request, host, behavior, redirectURL string) {
+	switch strings.ToLower(strings.TrimSpace(behavior)) {
 	case "302":
-		target := cfg.Proxy.UnmatchedRedirectURL
+		target := strings.TrimSpace(redirectURL)
 		if target == "" {
 			target = "https://sslcat.com"
 		}
@@ -221,7 +282,6 @@ func (s *Server) proxyMiddleware(w http.ResponseWriter, r *http.Request) bool {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusServiceUnavailable)
 		w.Write([]byte("<!DOCTYPE html><html><head><meta charset=\"UTF-8\"><title>503 Service Unavailable</title></head><body><h1>503 Service Unavailable</h1><p><small>Powered by <a href=\"https://sslcat.com\">sslcat</a>-" + s.version + "</small></p></body></html>"))
-		return true
 	case "blank":
 		s.log.Warnf("Unmatched proxy for host=%s path=%s, returning blank", host, r.URL.Path)
 		w.WriteHeader(http.StatusOK)
@@ -230,14 +290,12 @@ func (s *Server) proxyMiddleware(w http.ResponseWriter, r *http.Request) bool {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusNotFound)
 		w.Write([]byte("<!DOCTYPE html><html><head><meta charset=\"UTF-8\"><title>404 Not Found</title></head><body><h1>404 Not Found</h1><p><small>Powered by <a href=\"https://sslcat.com\">sslcat</a>-" + s.version + "</small></p></body></html>"))
-		return true
 	default:
 		s.log.Warnf("Unmatched proxy for host=%s path=%s, returning 502", host, r.URL.Path)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusBadGateway)
 		w.Write([]byte("<!DOCTYPE html><html><head><meta charset=\"UTF-8\"><title>502 Bad Gateway</title></head><body><h1>502 Bad Gateway</h1><p><small>Powered by <a href=\"https://sslcat.com\">sslcat</a>-" + s.version + "</small></p></body></html>"))
 	}
-	return true
 }
 
 // checkAuth 检查管理面板访问的会话认证

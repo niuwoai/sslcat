@@ -8,6 +8,7 @@ import {
   FormControl,
   FormLabel,
   Input,
+  Select,
   Switch,
   HStack,
   VStack,
@@ -29,6 +30,7 @@ import { CORS_PRESET } from '../constants/cors'
 import BackendConfig from '../components/BackendConfig'
 import WebSocketConfig from '../components/WebSocketConfig'
 import PathPrefixRulesConfig from '../components/PathPrefixRulesConfig'
+import SiteRoutingFlowDiagram from '../components/SiteRoutingFlowDiagram'
 import SiteAccessControl, {
   SiteAccessControlValue,
   defaultSiteAccessControl,
@@ -76,6 +78,8 @@ interface ProxyRuleForm {
   // 路径前缀匹配配置
   path_prefixes: string[]
   path_exact: boolean
+  unmatched_behavior: string
+  unmatched_redirect_url: string
   
   // 路径前缀规则配置（支持多组配置）
   path_prefix_rules: Array<{
@@ -176,6 +180,7 @@ const ProxyAdd: React.FC = () => {
   const navigate = useNavigate()
   const toast = useToast()
   const [loading, setLoading] = useState(false)
+  const [pathPrefixesInput, setPathPrefixesInput] = useState('')
   const { adminPrefix } = useConfig()
   const t = useTranslation()
   const [formData, setFormData] = useState<ProxyRuleForm>({
@@ -186,6 +191,8 @@ const ProxyAdd: React.FC = () => {
     // 路径前缀匹配配置
     path_prefixes: [],
     path_exact: false,
+    unmatched_behavior: '',
+    unmatched_redirect_url: '',
     
     // 路径前缀规则配置
     path_prefix_rules: [],
@@ -401,6 +408,11 @@ const ProxyAdd: React.FC = () => {
           backends: formData.backends,
           enabled: formData.enabled,
           ssl_only: formData.ssl_only,
+          path_prefixes: formData.path_prefixes,
+          path_exact: formData.path_prefixes.length > 0 ? formData.path_exact : false,
+          unmatched_behavior: formData.unmatched_behavior,
+          unmatched_redirect_url: formData.unmatched_redirect_url,
+          path_prefix_rules: formData.path_prefix_rules,
           upstream_debug_headers: formData.upstream_debug_headers,
           // WAF 配置
           waf_enabled: formData.waf_enabled,
@@ -500,35 +512,87 @@ const ProxyAdd: React.FC = () => {
                   </FormControl>
 
                   <FormControl>
-                    <FormLabel>路径前缀匹配（可选）</FormLabel>
+                    <FormLabel>站点路径白名单 & 未匹配策略（可选）</FormLabel>
                     <VStack spacing={3} align="stretch">
                       <Text fontSize="sm" color="gray.500">
-                        指定哪些路径前缀需要走负载均衡转发，如 /api/v1/、/api/v2/ 等
+                        留空放行全部路径；配置后仅白名单路径会转发，其余路径按下方策略直接拦截（例如仅开放精确 /mcp，其余返回 404）
                       </Text>
                       <Input
-                        value={formData.path_prefixes.join(', ')}
+                        value={pathPrefixesInput}
                         onChange={(e) => {
-                          const prefixes = e.target.value.split(',').map(p => p.trim()).filter(p => p)
+                          const raw = e.target.value
+                          setPathPrefixesInput(raw)
+                          const prefixes = raw
+                            .split(',')
+                            .map((p) => p.trim())
+                            .filter(Boolean)
                           handleInputChange('path_prefixes', prefixes)
+                          if (prefixes.length === 0) {
+                            handleInputChange('path_exact', false)
+                          }
                         }}
-                        placeholder="/api/v1/, /api/v2/, /admin/"
+                        placeholder="/mcp, /api/v1/"
+                        fontFamily="mono"
                         size="lg"
                       />
                       <HStack>
                         <Switch
                           isChecked={formData.path_exact}
+                          isDisabled={formData.path_prefixes.length === 0}
                           onChange={(e) => handleInputChange('path_exact', e.target.checked)}
                         />
-                        <Text fontSize="sm">精确匹配路径前缀</Text>
+                        <Text fontSize="sm">精确匹配路径（如仅匹配 /mcp，拒绝 /mcp/ 和 /mcpfoo）</Text>
                       </HStack>
-                      <Text fontSize="xs" color="gray.400">
-                        精确匹配：路径必须完全等于前缀；前缀匹配：路径必须以指定前缀开头
-                      </Text>
+                      <SimpleGrid columns={{ base: 1, md: 2 }} spacing={4}>
+                        <FormControl>
+                          <FormLabel fontSize="sm">未匹配路径响应策略</FormLabel>
+                          <Select
+                            value={formData.unmatched_behavior}
+                            onChange={(e) => handleInputChange('unmatched_behavior', e.target.value)}
+                          >
+                            <option value="">继承全局默认策略</option>
+                            <option value="404">404 Not Found（直接返回 404，不触达后端）</option>
+                            <option value="503">503 Service Unavailable</option>
+                            <option value="502">502 Bad Gateway</option>
+                            <option value="302">302 重定向</option>
+                            <option value="blank">200 空响应</option>
+                          </Select>
+                        </FormControl>
+                        {formData.unmatched_behavior === '302' && (
+                          <FormControl>
+                            <FormLabel fontSize="sm">302 跳转目标 URL</FormLabel>
+                            <Input
+                              value={formData.unmatched_redirect_url}
+                              onChange={(e) => handleInputChange('unmatched_redirect_url', e.target.value)}
+                              placeholder="https://example.com"
+                            />
+                          </FormControl>
+                        )}
+                      </SimpleGrid>
                     </VStack>
                   </FormControl>
 
                 </VStack>
               </Box>
+
+              {/* 实时流量分流走向预览图 */}
+              <SiteRoutingFlowDiagram
+                domain={formData.domain}
+                enabled={formData.enabled}
+                sslOnly={formData.ssl_only}
+                pathPrefixes={formData.path_prefixes}
+                pathExact={formData.path_exact}
+                unmatchedBehavior={formData.unmatched_behavior}
+                unmatchedRedirectURL={formData.unmatched_redirect_url}
+                pathPrefixRules={formData.path_prefix_rules}
+                backends={formData.backends}
+                loadBalancerAlgorithm={formData.load_balancer_algorithm}
+                authEnabled={formData.access_control.auth_enabled}
+                authScope={formData.access_control.auth_scope}
+                authPublicPaths={formData.access_control.auth_public_paths}
+                authProtectedPaths={formData.access_control.auth_protected_paths}
+                compact
+              />
 
               <Divider />
 

@@ -571,67 +571,17 @@ func (s *Server) handleFavicon(w http.ResponseWriter, r *http.Request) {
 func (s *Server) findMatchingProxyRule(r *http.Request) *config.ProxyRule {
 	cfg := s.configSnapshot()
 	host := r.Host
-	path := r.URL.Path
 	if idx := strings.Index(host, ":"); idx != -1 {
 		host = host[:idx]
 	}
-	for i := range cfg.Proxy.Rules {
-		rule := &cfg.Proxy.Rules[i]
-		if !rule.Enabled {
-			continue
-		}
-		if rule.Domain != host {
-			continue
-		}
-		if len(rule.PathPrefixes) > 0 {
-			matched := false
-			for _, prefix := range rule.PathPrefixes {
-				if rule.PathExact {
-					if path == prefix {
-						matched = true
-						break
-					}
-				} else {
-					if strings.HasPrefix(path, prefix) {
-						matched = true
-						break
-					}
-				}
-			}
-			if !matched {
-				continue
-			}
-		}
-		if len(rule.PathPrefixRules) > 0 {
-			matched := false
-			for _, pathRule := range rule.PathPrefixRules {
-				if !pathRule.Enabled {
-					continue
-				}
-				for _, prefix := range pathRule.Prefixes {
-					if pathRule.Exact {
-						if path == prefix {
-							matched = true
-							break
-						}
-					} else {
-						if strings.HasPrefix(path, prefix) {
-							matched = true
-							break
-						}
-					}
-				}
-				if matched {
-					break
-				}
-			}
-			if !matched {
-				continue
-			}
-		}
-		return rule
+	rule := cfg.GetProxyRule(host)
+	if rule == nil || !rule.Enabled {
+		return nil
 	}
-	return nil
+	if !rule.MatchesRequest(r) {
+		return nil
+	}
+	return rule
 }
 
 // getAccessLogConfig 返回当前请求是否记录访问日志及使用的路径

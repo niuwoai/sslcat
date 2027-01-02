@@ -105,14 +105,32 @@ func toProxyBackends(in []backendArg) []config.ProxyBackend {
 	return out
 }
 
-// summarizeRule 在响应里展示给 AI 的简化形态。
-func summarizeRule(r *config.ProxyRule) map[string]any {
-	return map[string]any{
-		"domain":   r.Domain,
-		"enabled":  r.Enabled,
-		"ssl_only": r.SSLOnly,
-		"backends": summarizeBackends(r),
+// summarizeRule 在响应里展示给 AI 的完整生效策略形态。
+func summarizeRule(r *config.ProxyRule, globalUnmatched string) map[string]any {
+	out := map[string]any{
+		"domain":                       r.Domain,
+		"enabled":                      r.Enabled,
+		"ssl_only":                     r.SSLOnly,
+		"backends":                     summarizeBackends(r),
+		"path_prefixes":                r.PathPrefixes,
+		"path_exact":                   r.PathExact,
+		"effective_unmatched_behavior": r.EffectiveUnmatchedBehavior(globalUnmatched),
+		"path_prefix_rules_count":      len(r.PathPrefixRules),
 	}
+	if r.UnmatchedBehavior != "" {
+		out["unmatched_behavior"] = r.UnmatchedBehavior
+	}
+	if r.UnmatchedRedirectURL != "" {
+		out["unmatched_redirect_url"] = r.UnmatchedRedirectURL
+	}
+	return out
+}
+
+func currentGlobalUnmatched(d *Deps) string {
+	if cfg := d.currentConfig(); cfg != nil {
+		return cfg.Proxy.UnmatchedBehavior
+	}
+	return ""
 }
 
 // ---------- site_add ----------
@@ -147,6 +165,24 @@ var siteAddSchema = json.RawMessage(`{
     "enabled": {"type": "boolean", "description": "是否启用（默认 true）"},
     "ssl_only": {"type": "boolean", "description": "是否强制 HTTPS"},
     "optimize_host_header": {"type": "boolean"},
+    "path_prefixes": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "站点入口路径白名单，如 [\"/mcp\"]。省略表示放行所有路径；不接受空数组或空白条目。"
+    },
+    "path_exact": {
+      "type": "boolean",
+      "description": "是否对 path_prefixes 启用精确匹配（默认 false 为前缀匹配）。为 true 时必须同时提供非空 path_prefixes。"
+    },
+    "unmatched_behavior": {
+      "type": "string",
+      "enum": ["inherit", "404", "503", "502", "302", "blank"],
+      "description": "站点独立未匹配响应策略；省略或 inherit 表示继承全局 proxy.unmatched_behavior"
+    },
+    "unmatched_redirect_url": {
+      "type": "string",
+      "description": "当 unmatched_behavior=302 时的站点独立跳转 URL（http/https）"
+    },
     "health_check": {
       "type": "object",
       "properties": {
@@ -163,13 +199,17 @@ var siteAddSchema = json.RawMessage(`{
 }`)
 
 type siteAddArgs struct {
-	Domain             string       `json:"domain"`
-	Backend            *backendArg  `json:"backend,omitempty"`
-	Backends           []backendArg `json:"backends,omitempty"`
-	Enabled            *bool        `json:"enabled,omitempty"`
-	SSLOnly            bool         `json:"ssl_only,omitempty"`
-	OptimizeHostHeader bool         `json:"optimize_host_header,omitempty"`
-	HealthCheck        *struct {
+	Domain               string       `json:"domain"`
+	Backend              *backendArg  `json:"backend,omitempty"`
+	Backends             []backendArg `json:"backends,omitempty"`
+	Enabled              *bool        `json:"enabled,omitempty"`
+	SSLOnly              bool         `json:"ssl_only,omitempty"`
+	OptimizeHostHeader   bool         `json:"optimize_host_header,omitempty"`
+	PathPrefixes         *[]string    `json:"path_prefixes,omitempty"`
+	PathExact            bool         `json:"path_exact,omitempty"`
+	UnmatchedBehavior    string       `json:"unmatched_behavior,omitempty"`
+	UnmatchedRedirectURL string       `json:"unmatched_redirect_url,omitempty"`
+	HealthCheck          *struct {
 		Enabled        bool   `json:"enabled"`
 		Path           string `json:"path"`
 		IntervalSec    int    `json:"interval_sec"`
@@ -211,16 +251,43 @@ func siteAddTool(d *Deps) *mcp.Tool {
 				return mcp.ErrorResult("config not loaded"), nil
 			}
 
+			var normPrefixes []string
+			if p.PathPrefixes != nil {
+				if len(*p.PathPrefixes) == 0 {
+					return mcp.ErrorResult("path_prefixes cannot be an empty array; omit it to allow all paths"), nil
+				}
+				var err error
+				normPrefixes, err = config.NormalizeProxyPathPrefixes(*p.PathPrefixes)
+				if err != nil {
+					return mcp.ErrorResult(err.Error()), nil
+				}
+			}
+			normUnmatched, err := config.NormalizeUnmatchedBehavior(p.UnmatchedBehavior)
+			if err != nil {
+				return mcp.ErrorResult(err.Error()), nil
+			}
+			normRedirectURL, err := config.NormalizeUnmatchedRedirectURL(p.UnmatchedRedirectURL)
+			if err != nil {
+				return mcp.ErrorResult(err.Error()), nil
+			}
+
 			enabled := true
 			if p.Enabled != nil {
 				enabled = *p.Enabled
 			}
 			rule := config.ProxyRule{
-				Domain:             p.Domain,
-				Enabled:            enabled,
-				SSLOnly:            p.SSLOnly,
-				OptimizeHostHeader: p.OptimizeHostHeader,
-				Backends:           toProxyBackends(backends),
+				Domain:               p.Domain,
+				Enabled:              enabled,
+				SSLOnly:              p.SSLOnly,
+				OptimizeHostHeader:   p.OptimizeHostHeader,
+				PathPrefixes:         normPrefixes,
+				PathExact:            p.PathExact,
+				UnmatchedBehavior:    normUnmatched,
+				UnmatchedRedirectURL: normRedirectURL,
+				Backends:             toProxyBackends(backends),
+			}
+			if err := rule.ValidatePathPolicy(); err != nil {
+				return mcp.ErrorResult(err.Error()), nil
 			}
 			// 兼容旧字段：单后端时同步 Target/Port
 			if len(rule.Backends) == 1 {
@@ -250,7 +317,7 @@ func siteAddTool(d *Deps) *mcp.Tool {
 			}
 			return mcp.TextResult(map[string]any{
 				"ok":   true,
-				"site": summarizeRule(&rule),
+				"site": summarizeRule(&rule, currentGlobalUnmatched(d)),
 			}), nil
 		},
 	}
@@ -266,6 +333,28 @@ var siteUpdateSchema = json.RawMessage(`{
     "enabled":  {"type": "boolean"},
     "ssl_only": {"type": "boolean"},
     "optimize_host_header": {"type": "boolean"},
+    "path_prefixes": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "替换站点入口路径白名单；省略表示保持不变。不可传空数组（如需显式清空请设 clear_path_prefixes=true）。"
+    },
+    "clear_path_prefixes": {
+      "type": "boolean",
+      "description": "显式清空站点路径白名单并关闭 path_exact，使站点恢复放行所有路径（不能与 path_prefixes 同时传入）。"
+    },
+    "path_exact": {
+      "type": "boolean",
+      "description": "是否对 path_prefixes 启用精确匹配；省略表示保持不变。"
+    },
+    "unmatched_behavior": {
+      "type": "string",
+      "enum": ["", "inherit", "404", "503", "502", "302", "blank"],
+      "description": "设置站点独立未匹配响应策略；省略表示保持不变，传 \"\" 或 \"inherit\" 表示清除站点覆盖并继承全局。"
+    },
+    "unmatched_redirect_url": {
+      "type": "string",
+      "description": "设置 unmatched_behavior=302 时的站点独立跳转 URL；传 \"\" 表示清除。"
+    },
     "backend":  {
       "type": "object",
       "properties": {
@@ -291,12 +380,17 @@ var siteUpdateSchema = json.RawMessage(`{
 }`)
 
 type siteUpdateArgs struct {
-	Domain             string       `json:"domain"`
-	Enabled            *bool        `json:"enabled,omitempty"`
-	SSLOnly            *bool        `json:"ssl_only,omitempty"`
-	OptimizeHostHeader *bool        `json:"optimize_host_header,omitempty"`
-	Backend            *backendArg  `json:"backend,omitempty"`
-	Backends           []backendArg `json:"backends,omitempty"`
+	Domain               string       `json:"domain"`
+	Enabled              *bool        `json:"enabled,omitempty"`
+	SSLOnly              *bool        `json:"ssl_only,omitempty"`
+	OptimizeHostHeader   *bool        `json:"optimize_host_header,omitempty"`
+	PathPrefixes         *[]string    `json:"path_prefixes,omitempty"`
+	ClearPathPrefixes    bool         `json:"clear_path_prefixes,omitempty"`
+	PathExact            *bool        `json:"path_exact,omitempty"`
+	UnmatchedBehavior    *string      `json:"unmatched_behavior,omitempty"`
+	UnmatchedRedirectURL *string      `json:"unmatched_redirect_url,omitempty"`
+	Backend              *backendArg  `json:"backend,omitempty"`
+	Backends             []backendArg `json:"backends,omitempty"`
 }
 
 func siteUpdateTool(d *Deps) *mcp.Tool {
@@ -337,7 +431,42 @@ func siteUpdateHandler(d *Deps) mcp.ToolHandler {
 			}
 		}
 
+		// 区分字段省略、显式设置与显式清除，避免空数组或空白规则意外放开整站
+		if p.ClearPathPrefixes && p.PathPrefixes != nil {
+			return mcp.ErrorResult("cannot specify both clear_path_prefixes=true and path_prefixes"), nil
+		}
+		var normPrefixes []string
+		hasNewPrefixes := false
+		if p.PathPrefixes != nil {
+			if len(*p.PathPrefixes) == 0 {
+				return mcp.ErrorResult("path_prefixes cannot be an empty array; set clear_path_prefixes=true to explicitly clear path restrictions"), nil
+			}
+			var err error
+			normPrefixes, err = config.NormalizeProxyPathPrefixes(*p.PathPrefixes)
+			if err != nil {
+				return mcp.ErrorResult(err.Error()), nil
+			}
+			hasNewPrefixes = true
+		}
+		var normUnmatched *string
+		if p.UnmatchedBehavior != nil {
+			v, err := config.NormalizeUnmatchedBehavior(*p.UnmatchedBehavior)
+			if err != nil {
+				return mcp.ErrorResult(err.Error()), nil
+			}
+			normUnmatched = &v
+		}
+		var normRedirectURL *string
+		if p.UnmatchedRedirectURL != nil {
+			v, err := config.NormalizeUnmatchedRedirectURL(*p.UnmatchedRedirectURL)
+			if err != nil {
+				return mcp.ErrorResult(err.Error()), nil
+			}
+			normRedirectURL = &v
+		}
+
 		var updated config.ProxyRule
+		var globalUnmatched string
 		if _, err := d.editConfig(func(cfg *config.Config) error {
 			idx := findRuleIndex(cfg.Proxy.Rules, p.Domain)
 			if idx < 0 {
@@ -354,6 +483,21 @@ func siteUpdateHandler(d *Deps) mcp.ToolHandler {
 			if p.OptimizeHostHeader != nil {
 				r.OptimizeHostHeader = *p.OptimizeHostHeader
 			}
+			if p.ClearPathPrefixes {
+				r.PathPrefixes = nil
+				r.PathExact = false
+			} else if hasNewPrefixes {
+				r.PathPrefixes = normPrefixes
+			}
+			if p.PathExact != nil {
+				r.PathExact = *p.PathExact
+			}
+			if normUnmatched != nil {
+				r.UnmatchedBehavior = *normUnmatched
+			}
+			if normRedirectURL != nil {
+				r.UnmatchedRedirectURL = *normRedirectURL
+			}
 			if newBackends != nil {
 				r.Backends = toProxyBackends(newBackends)
 				// 旧字段兼容
@@ -368,14 +512,18 @@ func siteUpdateHandler(d *Deps) mcp.ToolHandler {
 				r.LoadBalancerBackends = nil
 				r.LoadBalancerEnabled = false
 			}
+			if err := r.ValidatePathPolicy(); err != nil {
+				return newEditError("%s", err.Error())
+			}
 			updated = *r
+			globalUnmatched = cfg.Proxy.UnmatchedBehavior
 			return nil
 		}); err != nil {
 			return editErrorResult(err), nil
 		}
 		return mcp.TextResult(map[string]any{
 			"ok":   true,
-			"site": summarizeRule(&updated),
+			"site": summarizeRule(&updated, globalUnmatched),
 		}), nil
 	}
 }
@@ -446,7 +594,7 @@ func siteToggleHandler(d *Deps, enable bool) mcp.ToolHandler {
 			return mcp.TextResult(map[string]any{
 				"ok":    true,
 				"no_op": true,
-				"site":  summarizeRule(&site),
+				"site":  summarizeRule(&site, currentGlobalUnmatched(d)),
 			}), nil
 		}
 		if enable && d.EnsureCert != nil {
@@ -454,7 +602,7 @@ func siteToggleHandler(d *Deps, enable bool) mcp.ToolHandler {
 		}
 		return mcp.TextResult(map[string]any{
 			"ok":   true,
-			"site": summarizeRule(&site),
+			"site": summarizeRule(&site, currentGlobalUnmatched(d)),
 		}), nil
 	}
 }
@@ -511,7 +659,7 @@ func siteDeleteTool(d *Deps) *mcp.Tool {
 					"message":               fmt.Sprintf("即将删除站点 %q。这是 dry-run 预演——若确定执行，请再次调用本工具，并在 arguments 中加入 \"confirm\": \"<token>\"（token 见下方 confirm_token 字段，60 秒内有效）。", p.Domain),
 					"preview": map[string]any{
 						"action": "delete",
-						"site":   summarizeRule(&rule),
+						"site":   summarizeRule(&rule, currentGlobalUnmatched(d)),
 						"note":   "本操作不会删除证书。如需一并清理，调用 cert_delete。",
 					},
 				}), nil
@@ -532,7 +680,7 @@ func siteDeleteTool(d *Deps) *mcp.Tool {
 			}
 			return mcp.TextResult(map[string]any{
 				"ok":           true,
-				"deleted_site": summarizeRule(&deleted),
+				"deleted_site": summarizeRule(&deleted, currentGlobalUnmatched(d)),
 			}), nil
 		},
 	}

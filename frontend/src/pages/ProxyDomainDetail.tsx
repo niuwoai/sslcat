@@ -32,8 +32,9 @@ import {
   Progress,
 } from '@chakra-ui/react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { FiArrowLeft, FiEdit, FiGlobe, FiZap, FiActivity, FiServer } from 'react-icons/fi'
+import { FiArrowLeft, FiEdit, FiGlobe, FiActivity, FiServer } from 'react-icons/fi'
 import BotDetectionConfig from '../components/BotDetectionConfig'
+import SiteRoutingFlowDiagram, { FlowPathPrefixRule } from '../components/SiteRoutingFlowDiagram'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useConfig, buildPath, buildApiPath } from '../contexts/ConfigContext'
 import { useTranslation } from '../hooks/useLanguage'
@@ -89,6 +90,11 @@ interface ProxyRuleData {
   port: number
   enabled: boolean
   ssl_only: boolean
+  path_prefixes?: string[]
+  path_exact?: boolean
+  unmatched_behavior?: string
+  unmatched_redirect_url?: string
+  path_prefix_rules?: FlowPathPrefixRule[]
   backends?: ProxyBackend[]
   load_balancer_algorithm?: string
   session_affinity_enabled?: boolean
@@ -96,6 +102,9 @@ interface ProxyRuleData {
   health_check_enabled?: boolean
   cdn_enabled?: boolean
   auth_enabled?: boolean
+  auth_scope?: string
+  auth_public_paths?: string[]
+  auth_protected_paths?: string[]
 }
 
 // 响应时间配色：绿 < 100ms, 黄 < 300ms, 橙 < 800ms, 红 >= 800
@@ -117,6 +126,8 @@ const ProxyDomainDetail: React.FC = () => {
 
   const [rule, setRule] = useState<ProxyRuleData | null>(null)
   const [lbStats, setLbStats] = useState<LoadBalancerStats | null>(null)
+  const [globalUnmatchedBehavior, setGlobalUnmatchedBehavior] = useState<string>('503')
+  const [globalUnmatchedRedirectURL, setGlobalUnmatchedRedirectURL] = useState<string>('')
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
@@ -144,6 +155,12 @@ const ProxyDomainDetail: React.FC = () => {
         if (data.success && data.data) {
           setRule(data.data)
           setLbStats(data.load_balancer_stats || null)
+          if (typeof data.global_unmatched_behavior === 'string') {
+            setGlobalUnmatchedBehavior(data.global_unmatched_behavior || '503')
+          }
+          if (typeof data.global_unmatched_redirect_url === 'string') {
+            setGlobalUnmatchedRedirectURL(data.global_unmatched_redirect_url)
+          }
         }
       } catch (e) {
         console.error(e)
@@ -352,109 +369,82 @@ const ProxyDomainDetail: React.FC = () => {
                 </MotionCard>
               ))}
             </SimpleGrid>
-            <HStack spacing={2} flexWrap="wrap">
+            <HStack spacing={2} flexWrap="wrap" mb={6}>
               {rule.cdn_enabled && <Badge colorScheme="purple">CDN</Badge>}
               {rule.auth_enabled && <Badge colorScheme="red">认证</Badge>}
+              {rule.path_prefixes && rule.path_prefixes.length > 0 && (
+                <Badge colorScheme="orange">
+                  路径白名单 ({rule.path_exact ? '精确' : '前缀'}: {rule.path_prefixes.join(', ')})
+                </Badge>
+              )}
+              {rule.unmatched_behavior && (
+                <Badge colorScheme="red" variant="outline">
+                  未匹配: {rule.unmatched_behavior.toUpperCase()}
+                </Badge>
+              )}
             </HStack>
+
+            <SiteRoutingFlowDiagram
+              domain={rule.domain}
+              enabled={rule.enabled}
+              sslOnly={rule.ssl_only}
+              pathPrefixes={rule.path_prefixes}
+              pathExact={rule.path_exact}
+              unmatchedBehavior={rule.unmatched_behavior}
+              unmatchedRedirectURL={rule.unmatched_redirect_url}
+              globalUnmatchedBehavior={globalUnmatchedBehavior}
+              globalUnmatchedRedirectURL={globalUnmatchedRedirectURL}
+              pathPrefixRules={rule.path_prefix_rules}
+              backends={backends}
+              loadBalancerAlgorithm={rule.load_balancer_algorithm}
+              backendStats={lbStats?.backend_stats}
+              authEnabled={rule.auth_enabled}
+              authScope={rule.auth_scope}
+              authPublicPaths={rule.auth_public_paths}
+              authProtectedPaths={rule.auth_protected_paths}
+            />
           </TabPanel>
 
-          {/* 转发规则：炫酷流量图 + 上游卡片 */}
+          {/* 转发规则：流量分流走向图 + 上游详情卡片 */}
           <TabPanel px={0}>
             <MotionBox
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               transition={{ duration: 0.3 }}
             >
-              <Card
-                overflow="hidden"
-                bg="linear-gradient(135deg, var(--chakra-colors-gray-50) 0%, var(--chakra-colors-white) 100%)"
-                borderWidth="1px"
-                borderColor="gray.200"
-                _dark={{
-                  bg: 'linear-gradient(135deg, var(--chakra-colors-whiteAlpha-50) 0%, var(--chakra-colors-whiteAlpha-100) 0%)',
-                  borderColor: 'whiteAlpha.200',
-                }}
-              >
-                <CardBody p={6}>
-                  <Text fontWeight="semibold" mb={5} fontSize="md" color="gray.700" _dark={{ color: 'gray.200' }}>
-                    {t.proxyDetail.flowDiagram}
-                  </Text>
+              <VStack align="stretch" spacing={5}>
+                <SiteRoutingFlowDiagram
+                  domain={rule.domain}
+                  enabled={rule.enabled}
+                  sslOnly={rule.ssl_only}
+                  pathPrefixes={rule.path_prefixes}
+                  pathExact={rule.path_exact}
+                  unmatchedBehavior={rule.unmatched_behavior}
+                  unmatchedRedirectURL={rule.unmatched_redirect_url}
+                  globalUnmatchedBehavior={globalUnmatchedBehavior}
+                  globalUnmatchedRedirectURL={globalUnmatchedRedirectURL}
+                  pathPrefixRules={rule.path_prefix_rules}
+                  backends={backends}
+                  loadBalancerAlgorithm={rule.load_balancer_algorithm}
+                  backendStats={lbStats?.backend_stats}
+                  authEnabled={rule.auth_enabled}
+                  authScope={rule.auth_scope}
+                  authPublicPaths={rule.auth_public_paths}
+                  authProtectedPaths={rule.auth_protected_paths}
+                />
 
-                  {/* SVG 流动拓扑：客户端 -> Gateway -> 上游们（keyframes 放同一父级） */}
-                  <Box
-                    sx={{
-                      '@keyframes flowDash': {
-                        '0%': { strokeDashoffset: 24 },
-                        '100%': { strokeDashoffset: 0 },
-                      },
-                    }}
-                  >
-                    <VStack align="stretch" spacing={6}>
-                      <Flex align="center" justify="center" flexWrap="wrap" gap={{ base: 4, md: 6 }}>
-                        {/* 客户端节点 */}
-                        <MotionBox
-                          initial={{ scale: 0.9, opacity: 0 }}
-                          animate={{ scale: 1, opacity: 1 }}
-                          transition={{ duration: 0.35 }}
-                          px={5}
-                          py={4}
-                          borderRadius="xl"
-                          bg="blue.500"
-                          color="white"
-                          fontWeight="600"
-                          boxShadow="lg"
-                          _hover={{ shadow: 'xl', scale: 1.02 }}
-                          style={{ originX: 0.5, originY: 0.5 }}
-                        >
-                          👤 {t.proxyDetail.clientToGateway}
-                        </MotionBox>
-
-                        <Flex align="center" minW={10} justify="center">
-                          <Box as="svg" width="48" height="24" viewBox="0 0 48 24" fill="none">
-                            <path
-                              d="M 0 12 L 44 12"
-                              stroke="var(--chakra-colors-blue-400)"
-                              strokeWidth="2"
-                              strokeDasharray="6 6"
-                              style={{ animation: 'flowDash 0.8s linear infinite' }}
-                            />
-                            <path d="M 40 8 L 48 12 L 40 16 Z" fill="var(--chakra-colors-blue-400)" />
-                          </Box>
-                        </Flex>
-
-                        <MotionBox
-                          initial={{ scale: 0.9, opacity: 0 }}
-                          animate={{ scale: 1, opacity: 1 }}
-                          transition={{ delay: 0.1, duration: 0.35 }}
-                          px={5}
-                          py={4}
-                          borderRadius="xl"
-                          bgGradient="linear(to-br, teal.400, teal.600)"
-                          color="white"
-                          fontWeight="600"
-                          boxShadow="lg"
-                          display="flex"
-                          alignItems="center"
-                          gap={2}
-                        >
-                          <Icon as={FiZap} boxSize={5} />
-                          SSLcat Gateway
-                        </MotionBox>
-
-                        <Flex align="center" minW={10} justify="center">
-                          <Box as="svg" width="48" height="24" viewBox="0 0 48 24" fill="none">
-                            <path
-                              d="M 0 12 L 44 12"
-                              stroke="var(--chakra-colors-teal-400)"
-                              strokeWidth="2"
-                              strokeDasharray="6 6"
-                              style={{ animation: 'flowDash 0.8s linear infinite' }}
-                            />
-                            <path d="M 40 8 L 48 12 L 40 16 Z" fill="var(--chakra-colors-teal-400)" />
-                          </Box>
-                        </Flex>
-                      </Flex>
-
+                <Card
+                  overflow="hidden"
+                  bg="linear-gradient(135deg, var(--chakra-colors-gray-50) 0%, var(--chakra-colors-white) 100%)"
+                  borderWidth="1px"
+                  borderColor="gray.200"
+                  _dark={{
+                    bg: 'linear-gradient(135deg, var(--chakra-colors-whiteAlpha-50) 0%, var(--chakra-colors-whiteAlpha-100) 0%)',
+                    borderColor: 'whiteAlpha.200',
+                  }}
+                >
+                  <CardBody p={6}>
+                    <VStack align="stretch" spacing={4}>
                     <Text fontSize="sm" color="gray.600" _dark={{ color: 'gray.400' }}>
                       {t.proxyDetail.gatewayToUpstreams}
                       {isMultiUpstream && (
@@ -566,9 +556,9 @@ const ProxyDomainDetail: React.FC = () => {
                       </AnimatePresence>
                     </SimpleGrid>
                     </VStack>
-                  </Box>
-                </CardBody>
-              </Card>
+                  </CardBody>
+                </Card>
+              </VStack>
             </MotionBox>
           </TabPanel>
 

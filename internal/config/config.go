@@ -149,9 +149,11 @@ type ProxyRule struct {
 	Enabled bool   `json:"enabled"`
 	SSLOnly bool   `json:"ssl_only"`
 
-	// 路径前缀匹配配置
-	PathPrefixes []string `json:"path_prefixes,omitempty"` // 路径前缀列表，如 ["/api/v1/", "/api/v2/"]
-	PathExact    bool     `json:"path_exact"`              // 是否精确匹配路径前缀
+	// 路径前缀匹配配置（站点级入口白名单）
+	PathPrefixes         []string `json:"path_prefixes,omitempty"`          // 路径前缀列表，如 ["/api/v1/", "/mcp"]
+	PathExact            bool     `json:"path_exact"`                       // 是否精确匹配路径前缀
+	UnmatchedBehavior    string   `json:"unmatched_behavior,omitempty"`     // 站点独立未匹配策略（空=继承全局 proxy.unmatched_behavior；可选 404/503/502/302/blank）
+	UnmatchedRedirectURL string   `json:"unmatched_redirect_url,omitempty"` // 站点未匹配策略为 302 时的跳转地址
 
 	// 路径前缀规则配置（支持多组配置）
 	PathPrefixRules []PathPrefixRule `json:"path_prefix_rules,omitempty"` // 路径前缀规则列表
@@ -666,9 +668,11 @@ type StaticSite struct {
 	AuthPublicPaths     []string        `json:"auth_public_paths,omitempty"`
 	AuthProtectedPaths  []string        `json:"auth_protected_paths,omitempty"`
 
-	// 路径前缀匹配配置
-	PathPrefixes []string `json:"path_prefixes,omitempty"` // 路径前缀列表，如 ["/api/v1/", "/api/v2/"]
-	PathExact    bool     `json:"path_exact"`              // 是否精确匹配路径前缀
+	// 路径前缀匹配配置（站点级入口白名单）
+	PathPrefixes         []string `json:"path_prefixes,omitempty"`          // 路径前缀列表，如 ["/api/v1/", "/mcp"]
+	PathExact            bool     `json:"path_exact"`                       // 是否精确匹配路径前缀
+	UnmatchedBehavior    string   `json:"unmatched_behavior,omitempty"`     // 站点独立未匹配策略（空=继承全局 proxy.unmatched_behavior；可选 404/503/502/302/blank）
+	UnmatchedRedirectURL string   `json:"unmatched_redirect_url,omitempty"` // 站点未匹配策略为 302 时的跳转地址
 
 	// 路径前缀规则配置（支持多组配置）
 	PathPrefixRules []PathPrefixRule `json:"path_prefix_rules,omitempty"` // 路径前缀规则列表
@@ -751,9 +755,11 @@ type PHPSite struct {
 	AuthPublicPaths     []string        `json:"auth_public_paths,omitempty"`
 	AuthProtectedPaths  []string        `json:"auth_protected_paths,omitempty"`
 
-	// 路径前缀匹配配置
-	PathPrefixes []string `json:"path_prefixes,omitempty"` // 路径前缀列表，如 ["/api/v1/", "/api/v2/"]
-	PathExact    bool     `json:"path_exact"`              // 是否精确匹配路径前缀
+	// 路径前缀匹配配置（站点级入口白名单）
+	PathPrefixes         []string `json:"path_prefixes,omitempty"`          // 路径前缀列表，如 ["/api/v1/", "/mcp"]
+	PathExact            bool     `json:"path_exact"`                       // 是否精确匹配路径前缀
+	UnmatchedBehavior    string   `json:"unmatched_behavior,omitempty"`     // 站点独立未匹配策略（空=继承全局 proxy.unmatched_behavior；可选 404/503/502/302/blank）
+	UnmatchedRedirectURL string   `json:"unmatched_redirect_url,omitempty"` // 站点未匹配策略为 302 时的跳转地址
 
 	// 路径前缀规则配置（支持多组配置）
 	PathPrefixRules []PathPrefixRule `json:"path_prefix_rules,omitempty"` // 路径前缀规则列表
@@ -2449,13 +2455,28 @@ func (c *Config) cleanupDailyBackups(configDir, configBaseName string) error {
 }
 
 // GetProxyRule 获取指定域名的代理规则
+// 匹配优先级：精确域名优先于通配域名（*.example.com），多个通配命中时后缀最长者优先。
 func (c *Config) GetProxyRule(domain string) *ProxyRule {
+	norm := strings.ToLower(strings.TrimSpace(domain))
+	if norm == "" {
+		return nil
+	}
 	for i := range c.Proxy.Rules {
-		if c.Proxy.Rules[i].Domain == domain && c.Proxy.Rules[i].Enabled {
+		if c.Proxy.Rules[i].Enabled && strings.EqualFold(c.Proxy.Rules[i].Domain, norm) {
 			return &c.Proxy.Rules[i]
 		}
 	}
-	return nil
+	var wildcardBest *ProxyRule
+	for i := range c.Proxy.Rules {
+		r := &c.Proxy.Rules[i]
+		if !r.Enabled || !matchWildcardDomain(r.Domain, norm) {
+			continue
+		}
+		if wildcardBest == nil || len(r.Domain) > len(wildcardBest.Domain) {
+			wildcardBest = r
+		}
+	}
+	return wildcardBest
 }
 
 // AddProxyRule 添加代理规则
@@ -2478,11 +2499,14 @@ func (c *Config) Validate() error {
 		if rule.Domain == "" {
 			return fmt.Errorf("代理规则 %d: 域名不能为空", i)
 		}
-		if rule.Target == "" {
+		if rule.Target == "" && len(rule.Backends) == 0 && len(rule.LoadBalancerBackends) == 0 && len(rule.PathPrefixRules) == 0 {
 			return fmt.Errorf("代理规则 %d: 目标地址不能为空", i)
 		}
 		if rule.Port < 0 || rule.Port > 65535 {
 			return fmt.Errorf("代理规则 %d: 端口号必须在0-65535范围内", i)
+		}
+		if err := rule.ValidatePathPolicy(); err != nil {
+			return fmt.Errorf("代理规则 %d (%s): %w", i, rule.Domain, err)
 		}
 	}
 

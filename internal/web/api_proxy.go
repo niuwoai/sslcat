@@ -322,8 +322,11 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 		for _, rule := range cfg.Proxy.Rules {
 			if rule.Domain == domain {
 				resp := map[string]interface{}{
-					"success": true,
-					"data":    rule,
+					"success":                       true,
+					"data":                          rule,
+					"global_unmatched_behavior":     cfg.Proxy.UnmatchedBehavior,
+					"global_unmatched_redirect_url": cfg.Proxy.UnmatchedRedirectURL,
+					"effective_unmatched_behavior":  rule.EffectiveUnmatchedBehavior(cfg.Proxy.UnmatchedBehavior),
 				}
 				if withDetail && s.proxyManager != nil {
 					if lbStats := s.proxyManager.GetLoadBalancerStats(domain); lbStats != nil {
@@ -347,6 +350,13 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 			Port    int    `json:"port"`   // 兼容旧字段
 			Enabled bool   `json:"enabled"`
 			SSLOnly bool   `json:"ssl_only"`
+
+			// 站点路径白名单与未匹配策略
+			PathPrefixes         []string                `json:"path_prefixes,omitempty"`
+			PathExact            bool                    `json:"path_exact"`
+			UnmatchedBehavior    string                  `json:"unmatched_behavior,omitempty"`
+			UnmatchedRedirectURL string                  `json:"unmatched_redirect_url,omitempty"`
+			PathPrefixRules      []config.PathPrefixRule `json:"path_prefix_rules,omitempty"`
 
 			// 统一后端配置
 			Backends []config.ProxyBackend `json:"backends"`
@@ -466,11 +476,40 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		normPrefixes, err := config.NormalizeProxyPathPrefixes(req.PathPrefixes)
+		if err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		normUnmatched, err := config.NormalizeUnmatchedBehavior(req.UnmatchedBehavior)
+		if err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		normRedirectURL, err := config.NormalizeUnmatchedRedirectURL(req.UnmatchedRedirectURL)
+		if err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+
 		// 创建新规则
 		newRule := config.ProxyRule{
 			Domain:  req.Domain,
 			Enabled: req.Enabled,
 			SSLOnly: req.SSLOnly,
+
+			// 站点路径白名单与未匹配策略
+			PathPrefixes:         normPrefixes,
+			PathExact:            req.PathExact,
+			UnmatchedBehavior:    normUnmatched,
+			UnmatchedRedirectURL: normRedirectURL,
+			PathPrefixRules:      req.PathPrefixRules,
 
 			// 统一后端配置
 			Backends: req.Backends,
@@ -504,6 +543,12 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 			UpstreamDebugHeaders: req.UpstreamDebugHeaders,
 		}
 		newRule.ApplyAccessControl(siteAuth)
+		if err := newRule.ValidatePathPolicy(); err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
 
 		cfg.Proxy.Rules = append(cfg.Proxy.Rules, newRule)
 
@@ -533,6 +578,13 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 			Port    int    `json:"port"`   // 兼容旧字段
 			Enabled bool   `json:"enabled"`
 			SSLOnly bool   `json:"ssl_only"`
+
+			// 站点路径白名单与未匹配策略（指针区分省略与显式传入）
+			PathPrefixes         *[]string                `json:"path_prefixes,omitempty"`
+			PathExact            *bool                    `json:"path_exact,omitempty"`
+			UnmatchedBehavior    *string                  `json:"unmatched_behavior,omitempty"`
+			UnmatchedRedirectURL *string                  `json:"unmatched_redirect_url,omitempty"`
+			PathPrefixRules      *[]config.PathPrefixRule `json:"path_prefix_rules,omitempty"`
 
 			// 统一后端配置
 			Backends []config.ProxyBackend `json:"backends"`
@@ -614,6 +666,53 @@ func (s *Server) handleAPIProxyRule(w http.ResponseWriter, r *http.Request) {
 				// 更新基本字段（始终更新）
 				cfg.Proxy.Rules[i].Enabled = req.Enabled
 				cfg.Proxy.Rules[i].SSLOnly = req.SSLOnly
+
+				// 更新路径白名单与未匹配策略（仅在显式提供时修改，避免旧客户端误清）
+				if req.PathPrefixes != nil {
+					normPrefixes, err := config.NormalizeProxyPathPrefixes(*req.PathPrefixes)
+					if err != nil {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusBadRequest)
+						json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+						return
+					}
+					cfg.Proxy.Rules[i].PathPrefixes = normPrefixes
+					if len(normPrefixes) == 0 {
+						cfg.Proxy.Rules[i].PathExact = false
+					}
+				}
+				if req.PathExact != nil {
+					cfg.Proxy.Rules[i].PathExact = *req.PathExact
+				}
+				if req.UnmatchedBehavior != nil {
+					normBehavior, err := config.NormalizeUnmatchedBehavior(*req.UnmatchedBehavior)
+					if err != nil {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusBadRequest)
+						json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+						return
+					}
+					cfg.Proxy.Rules[i].UnmatchedBehavior = normBehavior
+				}
+				if req.UnmatchedRedirectURL != nil {
+					normRedirect, err := config.NormalizeUnmatchedRedirectURL(*req.UnmatchedRedirectURL)
+					if err != nil {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusBadRequest)
+						json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+						return
+					}
+					cfg.Proxy.Rules[i].UnmatchedRedirectURL = normRedirect
+				}
+				if req.PathPrefixRules != nil {
+					cfg.Proxy.Rules[i].PathPrefixRules = *req.PathPrefixRules
+				}
+				if err := cfg.Proxy.Rules[i].ValidatePathPolicy(); err != nil {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+					return
+				}
 
 				// 更新统一后端配置（仅在提供时更新）
 				if len(req.Backends) > 0 {

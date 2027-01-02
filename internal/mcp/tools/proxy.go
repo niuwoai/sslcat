@@ -41,19 +41,10 @@ func findPathRuleIndex(site *config.ProxyRule, name string) int {
 	return -1
 }
 
-// validatePathPrefix 简单校验：必须 / 开头，不允许 .. 之类的杂质。
+// validatePathPrefix 使用与站点路径白名单一致的严格校验：必须以 / 开头，拒绝空白、点段、重复斜杠、反斜杠与编码分隔符。
 func validatePathPrefix(p string) error {
-	p = strings.TrimSpace(p)
-	if p == "" {
-		return fmt.Errorf("path prefix is required")
-	}
-	if !strings.HasPrefix(p, "/") {
-		return fmt.Errorf("path prefix must start with /: %q", p)
-	}
-	if strings.Contains(p, "..") {
-		return fmt.Errorf("path prefix must not contain ..")
-	}
-	return nil
+	_, err := config.ValidateProxyPathPrefix(p)
+	return err
 }
 
 // pathRuleArg P4 工具传入的路径前缀规则形态。

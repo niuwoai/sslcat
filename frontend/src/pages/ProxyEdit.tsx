@@ -9,6 +9,7 @@ import {
   FormLabel,
   FormHelperText,
   Input,
+  Select,
   Switch,
   HStack,
   VStack,
@@ -31,6 +32,7 @@ import BackendConfig from '../components/BackendConfig'
 import WebSocketConfig from '../components/WebSocketConfig'
 import PathPrefixRulesConfig from '../components/PathPrefixRulesConfig'
 import BotDetectionConfig from '../components/BotDetectionConfig'
+import SiteRoutingFlowDiagram from '../components/SiteRoutingFlowDiagram'
 import SiteAccessControl, {
   SiteAccessControlValue,
   defaultSiteAccessControl,
@@ -79,6 +81,8 @@ interface ProxyRuleForm {
   // 路径前缀匹配配置
   path_prefixes: string[]
   path_exact: boolean
+  unmatched_behavior: string
+  unmatched_redirect_url: string
   
   // 路径前缀规则配置（支持多组配置）
   path_prefix_rules: Array<{
@@ -184,6 +188,9 @@ const ProxyEdit: React.FC = () => {
   const [loading, setLoading] = useState(false)
   const [initialLoading, setInitialLoading] = useState(true)
   const [savedAccessControl, setSavedAccessControl] = useState<SiteAccessControlValue | null>(null)
+  const [pathPrefixesInput, setPathPrefixesInput] = useState('')
+  const [globalUnmatchedBehavior, setGlobalUnmatchedBehavior] = useState('503')
+  const [globalUnmatchedRedirectURL, setGlobalUnmatchedRedirectURL] = useState('')
   const { adminPrefix } = useConfig()
   const t = useTranslation()
   
@@ -197,6 +204,8 @@ const ProxyEdit: React.FC = () => {
     // 路径前缀匹配配置
     path_prefixes: [],
     path_exact: false,
+    unmatched_behavior: '',
+    unmatched_redirect_url: '',
     
     // 路径前缀规则配置
     path_prefix_rules: [],
@@ -363,6 +372,13 @@ const ProxyEdit: React.FC = () => {
           
           const parsedAccessControl = parseSiteAccessControlFromApi(rule)
           setSavedAccessControl(parsedAccessControl)
+          setPathPrefixesInput((rule.path_prefixes || []).join(', '))
+          if (typeof data.global_unmatched_behavior === 'string') {
+            setGlobalUnmatchedBehavior(data.global_unmatched_behavior || '503')
+          }
+          if (typeof data.global_unmatched_redirect_url === 'string') {
+            setGlobalUnmatchedRedirectURL(data.global_unmatched_redirect_url)
+          }
           setFormData({
             domain: rule.domain || '',
             enabled: rule.enabled ?? true,
@@ -371,6 +387,8 @@ const ProxyEdit: React.FC = () => {
             // 路径前缀匹配配置
             path_prefixes: rule.path_prefixes || [],
             path_exact: rule.path_exact ?? false,
+            unmatched_behavior: rule.unmatched_behavior || '',
+            unmatched_redirect_url: rule.unmatched_redirect_url || '',
             
             // 路径前缀规则配置
             path_prefix_rules: rule.path_prefix_rules || [],
@@ -584,6 +602,11 @@ const ProxyEdit: React.FC = () => {
           backends: formData.backends,
           enabled: formData.enabled,
           ssl_only: formData.ssl_only,
+          path_prefixes: formData.path_prefixes,
+          path_exact: formData.path_prefixes.length > 0 ? formData.path_exact : false,
+          unmatched_behavior: formData.unmatched_behavior,
+          unmatched_redirect_url: formData.unmatched_redirect_url,
+          path_prefix_rules: formData.path_prefix_rules,
           upstream_debug_headers: formData.upstream_debug_headers,
           // WAF 配置
           waf_enabled: formData.waf_enabled,
@@ -697,8 +720,91 @@ const ProxyEdit: React.FC = () => {
                       </Text>
                     </FormControl>
 
+                    <FormControl>
+                      <FormLabel>站点路径白名单（可选）</FormLabel>
+                      <VStack spacing={3} align="stretch">
+                        <Input
+                          value={pathPrefixesInput}
+                          onChange={(e) => {
+                            const raw = e.target.value
+                            setPathPrefixesInput(raw)
+                            const prefixes = raw
+                              .split(',')
+                              .map((p) => p.trim())
+                              .filter(Boolean)
+                            handleInputChange('path_prefixes', prefixes)
+                            if (prefixes.length === 0) {
+                              handleInputChange('path_exact', false)
+                            }
+                          }}
+                          placeholder="留空放行全部路径；多个用逗号分隔，例如 /mcp, /health"
+                          fontFamily="mono"
+                        />
+                        <HStack spacing={6} flexWrap="wrap">
+                          <HStack>
+                            <Switch
+                              isChecked={formData.path_exact}
+                              isDisabled={formData.path_prefixes.length === 0}
+                              onChange={(e) => handleInputChange('path_exact', e.target.checked)}
+                            />
+                            <Text fontSize="sm">精确匹配路径（如仅允许 /mcp，拒绝 /mcp/ 和 /mcpfoo）</Text>
+                          </HStack>
+                        </HStack>
+                        <SimpleGrid columns={{ base: 1, md: 2 }} spacing={4}>
+                          <FormControl>
+                            <FormLabel fontSize="sm">未匹配路径响应策略</FormLabel>
+                            <Select
+                              value={formData.unmatched_behavior}
+                              onChange={(e) => handleInputChange('unmatched_behavior', e.target.value)}
+                            >
+                              <option value="">继承全局 ({(globalUnmatchedBehavior || '503').toUpperCase()})</option>
+                              <option value="404">404 Not Found（直接返回 404，不触达后端）</option>
+                              <option value="503">503 Service Unavailable</option>
+                              <option value="502">502 Bad Gateway</option>
+                              <option value="302">302 重定向</option>
+                              <option value="blank">200 空响应</option>
+                            </Select>
+                          </FormControl>
+                          {formData.unmatched_behavior === '302' && (
+                            <FormControl>
+                              <FormLabel fontSize="sm">302 跳转目标 URL</FormLabel>
+                              <Input
+                                value={formData.unmatched_redirect_url}
+                                onChange={(e) => handleInputChange('unmatched_redirect_url', e.target.value)}
+                                placeholder={globalUnmatchedRedirectURL || 'https://example.com'}
+                              />
+                            </FormControl>
+                          )}
+                        </SimpleGrid>
+                        <FormHelperText mt={0}>
+                          配置白名单后，未命中路径及含 //、..、\、%2f 等异常路径将按上述策略直接拦截，不会转发后端或弹出登录页。
+                        </FormHelperText>
+                      </VStack>
+                    </FormControl>
+
                   </VStack>
                 </Box>
+
+                {/* 实时流量分流走向预览图 */}
+                <SiteRoutingFlowDiagram
+                  domain={formData.domain}
+                  enabled={formData.enabled}
+                  sslOnly={formData.ssl_only}
+                  pathPrefixes={formData.path_prefixes}
+                  pathExact={formData.path_exact}
+                  unmatchedBehavior={formData.unmatched_behavior}
+                  unmatchedRedirectURL={formData.unmatched_redirect_url}
+                  globalUnmatchedBehavior={globalUnmatchedBehavior}
+                  globalUnmatchedRedirectURL={globalUnmatchedRedirectURL}
+                  pathPrefixRules={formData.path_prefix_rules}
+                  backends={formData.backends}
+                  loadBalancerAlgorithm={formData.load_balancer_algorithm}
+                  authEnabled={formData.access_control.auth_enabled}
+                  authScope={formData.access_control.auth_scope}
+                  authPublicPaths={formData.access_control.auth_public_paths}
+                  authProtectedPaths={formData.access_control.auth_protected_paths}
+                  compact
+                />
 
                 <Divider />
 

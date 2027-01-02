@@ -191,13 +191,15 @@ func (m *Manager) RegisterProxyCommands() {
 		Description: "Proxy management",
 		Handler: func(args []string) error {
 			if len(args) == 0 {
-				return fmt.Errorf("proxy subcommand required (list|add|update|delete|health-check)")
+				return fmt.Errorf("proxy subcommand required (list|show|add|update|delete|health-check)")
 			}
 
 			subcmd := args[0]
 			switch subcmd {
 			case "list":
 				return m.listProxyRules(args[1:])
+			case "show":
+				return m.showProxyRule(args[1:])
 			case "add":
 				return m.addProxyRule(args[1:])
 			case "update":
@@ -213,71 +215,315 @@ func (m *Manager) RegisterProxyCommands() {
 	})
 }
 
-// listProxyRules 列出代理规则
+func normalizeFlagName(arg string) (name string, val string, hasVal bool) {
+	if !strings.HasPrefix(arg, "-") {
+		return "", "", false
+	}
+	trimmed := strings.TrimLeft(arg, "-")
+	if idx := strings.IndexByte(trimmed, '='); idx >= 0 {
+		return trimmed[:idx], trimmed[idx+1:], true
+	}
+	return trimmed, "", false
+}
+
+func splitCommaPrefixes(raw string) ([]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, fmt.Errorf("path-prefixes cannot be empty; omit the flag or use --clear-path-prefixes to clear")
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+func formatRulePolicyJSON(rule config.ProxyRule, globalUnmatched, globalRedirect string) map[string]interface{} {
+	effBackends := rule.GetEffectiveBackends()
+	backends := make([]map[string]interface{}, 0, len(effBackends))
+	for _, b := range effBackends {
+		backends = append(backends, map[string]interface{}{
+			"id":      b.ID,
+			"host":    b.Host,
+			"port":    b.Port,
+			"weight":  b.Weight,
+			"enabled": b.Enabled,
+		})
+	}
+	matchMode := "all"
+	if len(rule.PathPrefixes) > 0 {
+		if rule.PathExact {
+			matchMode = "exact"
+		} else {
+			matchMode = "prefix"
+		}
+	}
+	return map[string]interface{}{
+		"domain":                         rule.Domain,
+		"enabled":                        rule.Enabled,
+		"ssl_only":                       rule.SSLOnly,
+		"target":                         rule.Target,
+		"port":                           rule.Port,
+		"backends":                       backends,
+		"path_prefixes":                  rule.PathPrefixes,
+		"path_exact":                     rule.PathExact,
+		"path_match_mode":                matchMode,
+		"unmatched_behavior":             rule.UnmatchedBehavior,
+		"unmatched_redirect_url":         rule.UnmatchedRedirectURL,
+		"effective_unmatched_behavior":   rule.EffectiveUnmatchedBehavior(globalUnmatched),
+		"effective_unmatched_redirect":   rule.EffectiveUnmatchedRedirectURL(globalRedirect),
+		"path_prefix_rules":              rule.PathPrefixRules,
+	}
+}
+
+func printProxyRuleDetail(idx int, rule config.ProxyRule, globalUnmatched, globalRedirect string) {
+	if idx > 0 {
+		fmt.Printf("%d. Domain: %s\n", idx, rule.Domain)
+	} else {
+		fmt.Printf("Domain: %s\n", rule.Domain)
+	}
+	effBackends := rule.GetEffectiveBackends()
+	if len(effBackends) > 0 {
+		var addrs []string
+		for _, b := range effBackends {
+			addrs = append(addrs, fmt.Sprintf("%s:%d", b.Host, b.Port))
+		}
+		fmt.Printf("   Backends: %s\n", strings.Join(addrs, ", "))
+	} else {
+		fmt.Printf("   Target: %s:%d\n", rule.Target, rule.Port)
+	}
+	fmt.Printf("   Enabled: %t\n", rule.Enabled)
+	fmt.Printf("   SSL Only: %t\n", rule.SSLOnly)
+	if len(rule.PathPrefixes) > 0 {
+		mode := "prefix"
+		if rule.PathExact {
+			mode = "exact"
+		}
+		fmt.Printf("   Path Prefixes (%s): %s\n", mode, strings.Join(rule.PathPrefixes, ", "))
+	} else {
+		fmt.Printf("   Path Prefixes: (all paths)\n")
+	}
+	effBehavior := rule.EffectiveUnmatchedBehavior(globalUnmatched)
+	if rule.UnmatchedBehavior != "" {
+		fmt.Printf("   Unmatched Behavior: %s (site override)\n", effBehavior)
+	} else {
+		fmt.Printf("   Unmatched Behavior: %s (inherit global)\n", effBehavior)
+	}
+	if effBehavior == "302" {
+		if target := rule.EffectiveUnmatchedRedirectURL(globalRedirect); target != "" {
+			fmt.Printf("   Unmatched Redirect URL: %s\n", target)
+		}
+	}
+	if len(rule.PathPrefixRules) > 0 {
+		fmt.Printf("   Path Prefix Rules (%d):\n", len(rule.PathPrefixRules))
+		for _, sub := range rule.PathPrefixRules {
+			mode := "prefix"
+			if sub.Exact {
+				mode = "exact"
+			}
+			fmt.Printf("     - %s [enabled=%t, %s]: %s -> %d backend(s)\n",
+				sub.Name, sub.Enabled, mode, strings.Join(sub.Prefixes, ", "), len(sub.Backends))
+		}
+	}
+	fmt.Println()
+}
+
+// listProxyRules 列出代理规则（支持 --domain 过滤与 --json 输出完整生效策略）
 func (m *Manager) listProxyRules(args []string) error {
 	if m.config == nil {
 		return fmt.Errorf("no configuration loaded")
 	}
 
-	fmt.Println("Proxy Rules:")
-	fmt.Println("============")
-
-	for i, rule := range m.config.Proxy.Rules {
-		fmt.Printf("%d. Domain: %s\n", i+1, rule.Domain)
-		fmt.Printf("   Target: %s:%d\n", rule.Target, rule.Port)
-		fmt.Printf("   Enabled: %t\n", rule.Enabled)
-		fmt.Printf("   SSL Only: %t\n", rule.SSLOnly)
-		fmt.Println()
+	var filterDomain string
+	asJSON := false
+	for i := 0; i < len(args); i++ {
+		name, val, hasVal := normalizeFlagName(args[i])
+		switch name {
+		case "domain":
+			if !hasVal {
+				if i+1 >= len(args) {
+					return fmt.Errorf("domain value required")
+				}
+				i++
+				val = args[i]
+			}
+			filterDomain = strings.TrimSpace(val)
+		case "json":
+			asJSON = true
+		}
 	}
 
+	matched := make([]config.ProxyRule, 0, len(m.config.Proxy.Rules))
+	for _, rule := range m.config.Proxy.Rules {
+		if filterDomain != "" && !strings.EqualFold(rule.Domain, filterDomain) {
+			continue
+		}
+		matched = append(matched, rule)
+	}
+
+	if asJSON {
+		items := make([]map[string]interface{}, 0, len(matched))
+		for _, r := range matched {
+			items = append(items, formatRulePolicyJSON(r, m.config.Proxy.UnmatchedBehavior, m.config.Proxy.UnmatchedRedirectURL))
+		}
+		return printJSON(map[string]interface{}{
+			"total":                        len(items),
+			"global_unmatched_behavior":    m.config.Proxy.UnmatchedBehavior,
+			"global_unmatched_redirect_url": m.config.Proxy.UnmatchedRedirectURL,
+			"rules":                        items,
+		})
+	}
+
+	fmt.Println("Proxy Rules:")
+	fmt.Println("============")
+	for i, rule := range matched {
+		printProxyRuleDetail(i+1, rule, m.config.Proxy.UnmatchedBehavior, m.config.Proxy.UnmatchedRedirectURL)
+	}
 	return nil
 }
 
-// addProxyRule 添加代理规则
+// showProxyRule 查看单个代理站点的完整生效策略
+func (m *Manager) showProxyRule(args []string) error {
+	if m.config == nil {
+		return fmt.Errorf("no configuration loaded")
+	}
+	var domain string
+	asJSON := false
+	for i := 0; i < len(args); i++ {
+		if !strings.HasPrefix(args[i], "-") && domain == "" {
+			domain = strings.TrimSpace(args[i])
+			continue
+		}
+		name, val, hasVal := normalizeFlagName(args[i])
+		switch name {
+		case "domain":
+			if !hasVal {
+				if i+1 >= len(args) {
+					return fmt.Errorf("domain value required")
+				}
+				i++
+				val = args[i]
+			}
+			domain = strings.TrimSpace(val)
+		case "json":
+			asJSON = true
+		}
+	}
+	if domain == "" {
+		return fmt.Errorf("usage: sslcat proxy show --domain <domain> [--json]")
+	}
+	for _, rule := range m.config.Proxy.Rules {
+		if strings.EqualFold(rule.Domain, domain) {
+			if asJSON {
+				return printJSON(formatRulePolicyJSON(rule, m.config.Proxy.UnmatchedBehavior, m.config.Proxy.UnmatchedRedirectURL))
+			}
+			printProxyRuleDetail(0, rule, m.config.Proxy.UnmatchedBehavior, m.config.Proxy.UnmatchedRedirectURL)
+			return nil
+		}
+	}
+	return fmt.Errorf("proxy rule for domain %s not found", domain)
+}
+
+// addProxyRule 添加代理规则（支持一次原子配置路径白名单与站点未匹配策略）
 func (m *Manager) addProxyRule(args []string) error {
 	if len(args) < 2 {
-		return fmt.Errorf("usage: sslcat proxy add -domain <domain> -target <target> [-port <port>] [-ssl] [-enabled]")
+		return fmt.Errorf("usage: sslcat proxy add --domain <domain> --target <target> [--port <port>] [--ssl] [--enabled|--disabled] [--path-prefixes /mcp] [--path-exact] [--unmatched-behavior 404|503|502|302|blank|inherit] [--unmatched-redirect-url <url>]")
 	}
 
 	if m.config == nil {
 		return fmt.Errorf("no configuration loaded")
 	}
 
-	// 解析参数
+	// 解析参数（同时兼容单横线 -flag 与双横线 --flag / --flag=val）
 	var domain, target string
 	var port int = 80
 	var sslOnly, enabled bool = false, true
+	var rawPrefixes []string
+	var hasPathPrefixes bool
+	var pathExact bool
+	var unmatchedBehavior, unmatchedRedirectURL string
 
 	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "-domain":
-			if i+1 >= len(args) {
-				return fmt.Errorf("domain value required")
+		name, val, hasVal := normalizeFlagName(args[i])
+		nextVal := func(flag string) (string, error) {
+			if hasVal {
+				return val, nil
 			}
-			domain = args[i+1]
+			if i+1 >= len(args) {
+				return "", fmt.Errorf("%s value required", flag)
+			}
 			i++
-		case "-target":
-			if i+1 >= len(args) {
-				return fmt.Errorf("target value required")
-			}
-			target = args[i+1]
-			i++
-		case "-port":
-			if i+1 >= len(args) {
-				return fmt.Errorf("port value required")
-			}
-			var err error
-			port, err = strconv.Atoi(args[i+1])
+			return args[i], nil
+		}
+
+		switch name {
+		case "domain":
+			v, err := nextVal("domain")
 			if err != nil {
-				return fmt.Errorf("invalid port: %s", args[i+1])
+				return err
 			}
-			i++
-		case "-ssl":
+			domain = strings.TrimSpace(v)
+		case "target":
+			v, err := nextVal("target")
+			if err != nil {
+				return err
+			}
+			target = strings.TrimSpace(v)
+		case "port":
+			v, err := nextVal("port")
+			if err != nil {
+				return err
+			}
+			parsed, err := strconv.Atoi(v)
+			if err != nil || parsed <= 0 || parsed > 65535 {
+				return fmt.Errorf("invalid port: %s", v)
+			}
+			port = parsed
+		case "ssl":
 			sslOnly = true
-		case "-enabled":
+		case "no-ssl":
+			sslOnly = false
+		case "enabled":
 			enabled = true
-		case "-disabled":
+		case "disabled":
 			enabled = false
+		case "path-prefixes":
+			v, err := nextVal("path-prefixes")
+			if err != nil {
+				return err
+			}
+			parts, err := splitCommaPrefixes(v)
+			if err != nil {
+				return err
+			}
+			rawPrefixes = append(rawPrefixes, parts...)
+			hasPathPrefixes = true
+		case "path-exact":
+			if hasVal {
+				b, err := strconv.ParseBool(val)
+				if err != nil {
+					return fmt.Errorf("invalid path-exact value: %s", val)
+				}
+				pathExact = b
+			} else {
+				pathExact = true
+			}
+		case "no-path-exact":
+			pathExact = false
+		case "unmatched-behavior":
+			v, err := nextVal("unmatched-behavior")
+			if err != nil {
+				return err
+			}
+			unmatchedBehavior = v
+		case "unmatched-redirect-url":
+			v, err := nextVal("unmatched-redirect-url")
+			if err != nil {
+				return err
+			}
+			unmatchedRedirectURL = v
+		default:
+			return fmt.Errorf("unknown flag: %s", args[i])
 		}
 	}
 
@@ -287,37 +533,71 @@ func (m *Manager) addProxyRule(args []string) error {
 
 	// 检查域名是否已存在
 	for _, rule := range m.config.Proxy.Rules {
-		if rule.Domain == domain {
+		if strings.EqualFold(rule.Domain, domain) {
 			return fmt.Errorf("proxy rule for domain %s already exists", domain)
 		}
 	}
 
-	// 创建新的代理规则
-	newRule := config.ProxyRule{
-		Domain:  domain,
-		Target:  target,
-		Port:    port,
-		Enabled: enabled,
-		SSLOnly: sslOnly,
+	var normPrefixes []string
+	if hasPathPrefixes {
+		var err error
+		normPrefixes, err = config.NormalizeProxyPathPrefixes(rawPrefixes)
+		if err != nil {
+			return err
+		}
+	}
+	normBehavior, err := config.NormalizeUnmatchedBehavior(unmatchedBehavior)
+	if err != nil {
+		return err
+	}
+	normRedirect, err := config.NormalizeUnmatchedRedirectURL(unmatchedRedirectURL)
+	if err != nil {
+		return err
 	}
 
-	// 添加规则
+	// 创建新的代理规则
+	newRule := config.ProxyRule{
+		Domain:               domain,
+		Target:               target,
+		Port:                 port,
+		Enabled:              enabled,
+		SSLOnly:              sslOnly,
+		PathPrefixes:         normPrefixes,
+		PathExact:            pathExact,
+		UnmatchedBehavior:    normBehavior,
+		UnmatchedRedirectURL: normRedirect,
+		Backends: []config.ProxyBackend{
+			{
+				ID:      "b1",
+				Host:    target,
+				Port:    port,
+				Weight:  1,
+				Enabled: true,
+			},
+		},
+	}
+	if err := newRule.ValidatePathPolicy(); err != nil {
+		return err
+	}
+
+	// 原子添加 + 失败回滚
+	origRules := append([]config.ProxyRule(nil), m.config.Proxy.Rules...)
 	m.config.Proxy.Rules = append(m.config.Proxy.Rules, newRule)
 
-	// 保存配置
 	if err := m.saveConfig(); err != nil {
+		m.config.Proxy.Rules = origRules
 		return fmt.Errorf("failed to save config: %w", err)
 	}
 
-	fmt.Printf("✅ 代理规则已添加: %s -> %s:%d (SSL: %t, Enabled: %t)\n",
-		domain, target, port, sslOnly, enabled)
+	fmt.Printf("✅ 代理规则已添加: %s -> %s:%d (SSL: %t, Enabled: %t, Unmatched: %s)\n",
+		domain, target, port, sslOnly, enabled, newRule.EffectiveUnmatchedBehavior(m.config.Proxy.UnmatchedBehavior))
 	return nil
 }
 
-// updateProxyRule 更新代理规则
+// updateProxyRule 更新代理规则（严格区分字段省略、显式更新与显式清除，失败自动回滚）
 func (m *Manager) updateProxyRule(args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: sslcat proxy update -domain <domain> [-target <target>] [-port <port>] [-ssl] [-enabled]")
+		return fmt.Errorf("usage: sslcat proxy update --domain <domain> [--target <target>] [--port <port>] [--ssl|--no-ssl] [--enabled|--disabled] [--path-prefixes /mcp | --clear-path-prefixes] [--path-exact|--no-path-exact] [--unmatched-behavior 404|503|502|302|blank|inherit | --clear-unmatched-behavior] [--unmatched-redirect-url <url>]")
 	}
 
 	if m.config == nil {
@@ -328,75 +608,202 @@ func (m *Manager) updateProxyRule(args []string) error {
 	var domain, target string
 	var port int = -1
 	var sslOnly, enabled *bool = nil, nil
+	var rawPrefixes []string
+	var hasPathPrefixes bool
+	var clearPathPrefixes bool
+	var pathExact *bool
+	var unmatchedBehavior *string
+	var unmatchedRedirectURL *string
 
 	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "-domain":
-			if i+1 >= len(args) {
-				return fmt.Errorf("domain value required")
+		name, val, hasVal := normalizeFlagName(args[i])
+		nextVal := func(flag string) (string, error) {
+			if hasVal {
+				return val, nil
 			}
-			domain = args[i+1]
+			if i+1 >= len(args) {
+				return "", fmt.Errorf("%s value required", flag)
+			}
 			i++
-		case "-target":
-			if i+1 >= len(args) {
-				return fmt.Errorf("target value required")
-			}
-			target = args[i+1]
-			i++
-		case "-port":
-			if i+1 >= len(args) {
-				return fmt.Errorf("port value required")
-			}
-			var err error
-			port, err = strconv.Atoi(args[i+1])
+			return args[i], nil
+		}
+
+		switch name {
+		case "domain":
+			v, err := nextVal("domain")
 			if err != nil {
-				return fmt.Errorf("invalid port: %s", args[i+1])
+				return err
 			}
-			i++
-		case "-ssl":
-			sslOnly = &[]bool{true}[0]
-		case "-no-ssl":
-			sslOnly = &[]bool{false}[0]
-		case "-enabled":
-			enabled = &[]bool{true}[0]
-		case "-disabled":
-			enabled = &[]bool{false}[0]
+			domain = strings.TrimSpace(v)
+		case "target":
+			v, err := nextVal("target")
+			if err != nil {
+				return err
+			}
+			target = strings.TrimSpace(v)
+		case "port":
+			v, err := nextVal("port")
+			if err != nil {
+				return err
+			}
+			parsed, err := strconv.Atoi(v)
+			if err != nil || parsed <= 0 || parsed > 65535 {
+				return fmt.Errorf("invalid port: %s", v)
+			}
+			port = parsed
+		case "ssl":
+			b := true
+			sslOnly = &b
+		case "no-ssl":
+			b := false
+			sslOnly = &b
+		case "enabled":
+			b := true
+			enabled = &b
+		case "disabled":
+			b := false
+			enabled = &b
+		case "path-prefixes":
+			v, err := nextVal("path-prefixes")
+			if err != nil {
+				return err
+			}
+			parts, err := splitCommaPrefixes(v)
+			if err != nil {
+				return err
+			}
+			rawPrefixes = append(rawPrefixes, parts...)
+			hasPathPrefixes = true
+		case "clear-path-prefixes":
+			clearPathPrefixes = true
+		case "path-exact":
+			b := true
+			if hasVal {
+				parsed, err := strconv.ParseBool(val)
+				if err != nil {
+					return fmt.Errorf("invalid path-exact value: %s", val)
+				}
+				b = parsed
+			}
+			pathExact = &b
+		case "no-path-exact":
+			b := false
+			pathExact = &b
+		case "unmatched-behavior":
+			v, err := nextVal("unmatched-behavior")
+			if err != nil {
+				return err
+			}
+			unmatchedBehavior = &v
+		case "clear-unmatched-behavior":
+			v := ""
+			unmatchedBehavior = &v
+		case "unmatched-redirect-url":
+			v, err := nextVal("unmatched-redirect-url")
+			if err != nil {
+				return err
+			}
+			unmatchedRedirectURL = &v
+		default:
+			return fmt.Errorf("unknown flag: %s", args[i])
 		}
 	}
 
 	if domain == "" {
 		return fmt.Errorf("domain is required")
 	}
+	if clearPathPrefixes && hasPathPrefixes {
+		return fmt.Errorf("cannot specify both --clear-path-prefixes and --path-prefixes")
+	}
 
-	// 查找并更新规则
-	found := false
-	for i, rule := range m.config.Proxy.Rules {
-		if rule.Domain == domain {
-			if target != "" {
-				rule.Target = target
-			}
-			if port != -1 {
-				rule.Port = port
-			}
-			if sslOnly != nil {
-				rule.SSLOnly = *sslOnly
-			}
-			if enabled != nil {
-				rule.Enabled = *enabled
-			}
+	var normPrefixes []string
+	if hasPathPrefixes {
+		var err error
+		normPrefixes, err = config.NormalizeProxyPathPrefixes(rawPrefixes)
+		if err != nil {
+			return err
+		}
+	}
+	var normBehavior *string
+	if unmatchedBehavior != nil {
+		v, err := config.NormalizeUnmatchedBehavior(*unmatchedBehavior)
+		if err != nil {
+			return err
+		}
+		normBehavior = &v
+	}
+	var normRedirect *string
+	if unmatchedRedirectURL != nil {
+		v, err := config.NormalizeUnmatchedRedirectURL(*unmatchedRedirectURL)
+		if err != nil {
+			return err
+		}
+		normRedirect = &v
+	}
 
-			m.config.Proxy.Rules[i] = rule
-			found = true
+	// 查找并构建候选规则
+	targetIdx := -1
+	for i := range m.config.Proxy.Rules {
+		if strings.EqualFold(m.config.Proxy.Rules[i].Domain, domain) {
+			targetIdx = i
 			break
 		}
 	}
-
-	if !found {
+	if targetIdx < 0 {
 		return fmt.Errorf("proxy rule for domain %s not found", domain)
 	}
 
-	// 保存配置
+	origRule := m.config.Proxy.Rules[targetIdx]
+	candidate := origRule
+	if origRule.PathPrefixes != nil {
+		candidate.PathPrefixes = append([]string(nil), origRule.PathPrefixes...)
+	}
+	if origRule.Backends != nil {
+		candidate.Backends = append([]config.ProxyBackend(nil), origRule.Backends...)
+	}
+
+	if target != "" {
+		candidate.Target = target
+		if len(candidate.Backends) == 1 {
+			candidate.Backends[0].Host = target
+		}
+	}
+	if port != -1 {
+		candidate.Port = port
+		if len(candidate.Backends) == 1 {
+			candidate.Backends[0].Port = port
+		}
+	}
+	if sslOnly != nil {
+		candidate.SSLOnly = *sslOnly
+	}
+	if enabled != nil {
+		candidate.Enabled = *enabled
+	}
+	if clearPathPrefixes {
+		candidate.PathPrefixes = nil
+		candidate.PathExact = false
+	} else if hasPathPrefixes {
+		candidate.PathPrefixes = normPrefixes
+	}
+	if pathExact != nil {
+		candidate.PathExact = *pathExact
+	}
+	if normBehavior != nil {
+		candidate.UnmatchedBehavior = *normBehavior
+	}
+	if normRedirect != nil {
+		candidate.UnmatchedRedirectURL = *normRedirect
+	}
+
+	if err := candidate.ValidatePathPolicy(); err != nil {
+		return err
+	}
+
+	// 原子更新 + 失败回滚
+	m.config.Proxy.Rules[targetIdx] = candidate
 	if err := m.saveConfig(); err != nil {
+		m.config.Proxy.Rules[targetIdx] = origRule
 		return fmt.Errorf("failed to save config: %w", err)
 	}
 
